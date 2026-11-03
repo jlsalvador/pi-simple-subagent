@@ -6,6 +6,12 @@ import { formatDuration, formatTokens, oneLine, type Subagent } from "./subagent
 
 export type ViewerAction = "close" | "send" | "drop";
 
+/** What the viewer resolves with: the chosen action plus the agent index the user ended on. */
+export interface ViewerResult {
+	action: ViewerAction;
+	index: number;
+}
+
 const STATUS_COLOR = {
 	running: "accent",
 	done: "success",
@@ -22,33 +28,55 @@ const STATUS_ICON = {
 
 /**
  * Show the transcript and resolve with the action chosen by the user.
+ * `subagents` is the shared live list; `initialIndex` is the agent to start on.
  * In non-TUI modes (RPC/JSON/print) falls back to a text notification.
  */
 export async function openSubagentViewer(
 	ctx: ExtensionContext | ExtensionCommandContext,
-	subagent: Subagent,
-): Promise<ViewerAction> {
+	subagents: Subagent[],
+	initialIndex: number,
+): Promise<ViewerResult> {
 	if (ctx.mode !== "tui") {
-		ctx.ui.notify(plainTranscript(subagent), "info");
-		return "close";
+		ctx.ui.notify(plainTranscript(subagents[initialIndex] ?? subagents[0]), "info");
+		return { action: "close", index: 0 };
 	}
 
-	return ctx.ui.custom<ViewerAction>(
+	return ctx.ui.custom<ViewerResult>(
 		(tui, theme, _keybindings, done) => {
+			let index = Math.max(0, Math.min(initialIndex, subagents.length - 1));
 			let scrollTop = 0;
 			let follow = true;
 			let cachedWidth = -1;
 			let cachedLines: string[] = [];
 			let layout = { start: 0, end: 0, max: 0 };
+			let unsubscribe: (() => void) | null = null;
 
 			const invalidate = () => {
 				cachedWidth = -1;
 				cachedLines = [];
 			};
-			const unsubscribe = subagent.subscribe(() => {
+			const subscribe = () => {
+				unsubscribe?.();
+				unsubscribe = subagents[index].subscribe(() => {
+					invalidate();
+					tui.requestRender();
+				});
+			};
+			subscribe();
+
+			// The shared list can shrink (cap eviction); never let `index` run off the end.
+			const current = () => subagents[Math.min(index, subagents.length - 1)];
+
+			const setAgent = (delta: number) => {
+				const next = Math.max(0, Math.min(subagents.length - 1, index + delta));
+				if (next === index) return;
+				index = next;
+				scrollTop = 0;
+				follow = true;
 				invalidate();
+				subscribe();
 				tui.requestRender();
-			});
+			};
 
 			const scrollBy = (delta: number) => {
 				scrollTop = Math.max(0, Math.min(layout.max, scrollTop + delta));
@@ -58,14 +86,16 @@ export async function openSubagentViewer(
 			};
 
 			const textLines = () => {
-				const all = [...subagent.lines];
-				if (subagent.partial.trim()) all.push(subagent.partial);
+				const s = current();
+				const all = [...s.lines];
+				if (s.partial.trim()) all.push(s.partial);
 				return all.length ? all : ["(waiting for output…)"];
 			};
 
 			return {
 				render(width: number): string[] {
 					if (cachedWidth === width) return cachedLines;
+					const s = current();
 
 					// The box takes one column on each side, so the content is inset by 2.
 					const contentWidth = Math.max(1, width - 2);
@@ -86,16 +116,10 @@ export async function openSubagentViewer(
 						.map((line) => boxLine(truncateToWidth(line, contentWidth), contentWidth, theme));
 					while (body.length < height) body.push(boxLine("", contentWidth, theme));
 
-					const header = boxLine(truncateToWidth(headerLine(subagent, theme), contentWidth), contentWidth, theme);
-					const hint =
-						subagent.status === "running"
-							? "↑↓ scroll · a abort · s send · d drop · q close"
-							: "↑↓ scroll · s follow-up · d drop · q close";
-					const footer = boxLine(
-						truncateToWidth(theme.fg("dim", `${hint}  ${layout.start + 1}-${layout.end}/${wrapped.length}`), contentWidth),
-						contentWidth,
-						theme,
-					);
+					const header = boxLine(truncateToWidth(headerLine(s, theme), contentWidth), contentWidth, theme);
+					const actions = s.status === "running" ? "a abort · s send" : "s follow-up";
+					const footerText = `←→ agent · ↑↓/PgUp/PgDn scroll · ${actions} · d drop · q/x close  ·  #${index + 1}/${subagents.length}  ${layout.start + 1}-${layout.end}/${wrapped.length}`;
+					const footer = boxLine(truncateToWidth(theme.fg("dim", footerText), contentWidth), contentWidth, theme);
 
 					cachedWidth = width;
 					cachedLines = [
@@ -108,14 +132,12 @@ export async function openSubagentViewer(
 					return cachedLines;
 				},
 				handleInput(data: string): void {
-					if (data === "q" || matchesKey(data, Key.escape)) {
-						done("close");
-					} else if (data === "a") {
-						if (subagent.status === "running") void subagent.abort();
-					} else if (data === "s") {
-						done("send");
-					} else if (data === "d") {
-						done("drop");
+					if (data === "q" || data === "x" || matchesKey(data, Key.escape)) {
+						done({ action: "close", index });
+					} else if (matchesKey(data, Key.left)) {
+						setAgent(-1);
+					} else if (matchesKey(data, Key.right)) {
+						setAgent(1);
 					} else if (matchesKey(data, Key.up) || data === "k") {
 						scrollBy(-1);
 					} else if (matchesKey(data, Key.down) || data === "j") {
@@ -133,13 +155,30 @@ export async function openSubagentViewer(
 						follow = true;
 						invalidate();
 						tui.requestRender();
+					} else if (data === "a") {
+						if (current().status === "running") void current().abort();
+					} else if (data === "s") {
+						done({ action: "send", index });
+					} else if (data === "d") {
+						done({ action: "drop", index });
 					}
 				},
 				invalidate,
-				dispose: unsubscribe,
+				dispose: () => {
+					unsubscribe?.();
+					unsubscribe = null;
+				},
 			};
 		},
-		{ overlay: true, overlayOptions: { width: "90%", maxHeight: "85%", margin: 1 } },
+		{
+			overlay: true,
+			overlayOptions: {
+				width: "60%",
+				maxHeight: "85%",
+				margin: 1,
+				anchor: "top-right",
+			},
+		},
 	);
 }
 

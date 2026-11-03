@@ -16,7 +16,6 @@ import {
 	MAX_SUBAGENTS,
 	Subagent,
 	formatDuration,
-	formatTokens,
 	oneLine,
 } from "./subagent.ts";
 import { openSubagentViewer } from "./viewer.ts";
@@ -148,20 +147,14 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				return;
 			}
 
-			let reopen = true;
-			while (reopen) {
-				reopen = false;
-				if (subagents.length === 0) return;
+			let index = 0;
+			while (subagents.length > 0) {
+				const { action, index: ended } = await openSubagentViewer(ctx, subagents, index);
+				index = Math.min(ended, subagents.length - 1);
+				const subagent = subagents[index];
 
-				const options = [...subagents]
-					.reverse()
-					.map((subagent) => optionOf(subagent));
-				const choice = await ctx.ui.select("Subagents", options);
-				if (!choice) return;
-				const subagent = subagents[options.indexOf(choice)];
-				if (!subagent) continue;
+				if (action === "close") return;
 
-				const action = await openSubagentViewer(ctx, subagent);
 				if (action === "send") {
 					const text = await ctx.ui.input(
 						`Message to ${subagent.id}`,
@@ -174,11 +167,14 @@ export default function subagentExtension(pi: ExtensionAPI) {
 							ctx.ui.notify(`Could not send: ${error instanceof Error ? error.message : String(error)}`, "error");
 						}
 					}
-					reopen = true;
-				} else if (action === "drop") {
+					continue;
+				}
+
+				if (action === "drop") {
 					await drop(subagent);
 					status(ctx);
-					reopen = true;
+					index = Math.min(index, subagents.length - 1);
+					continue;
 				}
 			}
 		},
@@ -195,13 +191,6 @@ export default function subagentExtension(pi: ExtensionAPI) {
 		const stale = subagents.splice(0);
 		await Promise.all(stale.map((subagent) => subagent.dispose()));
 	});
-}
-
-function optionOf(subagent: Subagent): string {
-	const icon = { running: "◉", done: "●", aborted: "◌", error: "✗" }[subagent.status];
-	const duration = subagent.status === "running" ? Date.now() - subagent.startedAt : subagent.durationMs;
-	const tokens = subagent.tokens ? ` · ${formatTokens(subagent.tokens)} tok` : "";
-	return `${icon} ${subagent.id} · ${subagent.label} · ${subagent.status} · ${formatDuration(duration)}${tokens}`;
 }
 
 function detailsOf(subagent: Subagent) {

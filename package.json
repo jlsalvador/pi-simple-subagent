@@ -1,6 +1,6 @@
 {
   "name": "pi-simple-subagent",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "KISS subagents for Pi: spawn `pi --mode rpc` subagents and inspect them live with /subagents",
   "type": "module",
   "keywords": [

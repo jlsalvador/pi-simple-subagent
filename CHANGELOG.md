@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2]
+
+- `/subagents` is now a multi-agent overlay: `←`/`→` switch between agents, `↑`/`↓` (and
+  `j`/`k`) scroll, `PgUp`/`PgDn` scroll by page, `g`/`G` jump to top/bottom.
+- Close with `q`, `x` or `esc`.
+- Overlay is anchored top-right at 60% width so it no longer covers the whole screen.
 ## [0.1.1]
 
 - `/subagents` overlay now draws a rounded box border around the transcript.
