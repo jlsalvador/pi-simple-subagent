@@ -29,12 +29,10 @@ export interface SpawnOptions {
 	label?: string;
 	cwd?: string;
 	/**
-	 * `provider/model`. Model ids may contain slashes; the first one splits.
-	 * Default: PI_SUBAGENT_MODEL, then whatever the child resolves from settings.
+	 * Full model reference `provider/model`. The tool sets it to the session model (or an
+	 * explicit override). When undefined the child resolves its own default.
 	 */
 	model?: string;
-	/** Load Pi extensions in the child (off by default: no recursion, no RPC UI stalls). */
-	extensions?: boolean;
 	/** Override the session directory (default: <agent dir>/subagent-sessions). */
 	sessionDir?: string;
 }
@@ -72,21 +70,19 @@ export class Subagent {
 	}
 
 	async start(): Promise<void> {
-		const { provider, model } = splitModel(this.options.model ?? process.env.PI_SUBAGENT_MODEL);
-		const args = [
-			"--session-dir",
-			this.options.sessionDir ?? defaultSessionDir(),
-			// `=` form: a label starting with "-" must not be parsed as a flag.
-			`--name=${this.label}`,
-		];
-		if (!this.options.extensions) args.push("--no-extensions");
+		// A single `--model provider/model` reference. The child keeps its extensions
+		// (custom/built-in providers such as llama.cpp need them) — no `--no-extensions`.
+		const modelRef = this.options.model ?? process.env.PI_SUBAGENT_MODEL;
+		const args: string[] = ["--session-dir", this.options.sessionDir ?? defaultSessionDir()];
+		if (modelRef) args.push("--model", modelRef);
 
 		const client = new RpcClient({
 			cliPath: resolveCliPath(),
 			cwd: this.options.cwd,
-			provider,
-			model,
 			args,
+			// Mark the child so our extension (discovered in the same agent dir) turns itself
+			// off: no subagent-of-subagent recursion.
+			env: { PI_SUBAGENT_CHILD: "1" },
 		});
 		this.client = client;
 		this.unsubscribe = client.onEvent((event) => this.handleEvent(event));
@@ -259,12 +255,6 @@ export class Subagent {
 	}
 }
 
-function splitModel(model: string | undefined): { provider?: string; model?: string } {
-	if (!model) return {};
-	const slash = model.indexOf("/");
-	if (slash <= 0) return { model };
-	return { provider: model.slice(0, slash), model: model.slice(slash + 1) };
-}
 
 function defaultSessionDir(): string {
 	if (process.env.PI_SUBAGENT_SESSION_DIR) return process.env.PI_SUBAGENT_SESSION_DIR;

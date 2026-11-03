@@ -79,10 +79,11 @@ Consumed from RPC:
 
 ## Deliberate limits
 
-- The child starts with `--no-extensions`: no subagent recursion and no MCP inside a subagent.
-  `extensions: true` enables them; in that case the child's UI dialogs (`select`, `confirm`,
-  `input`, `editor`) are **auto-cancelled** and noted in the transcript, because nobody can answer
-  them from here.
+- The child runs with its normal extensions (so built-in/custom providers like `llama.cpp` work and
+  the session model is usable). Recursion is prevented the other way: the child is spawned with
+  `PI_SUBAGENT_CHILD=1`, which makes this extension a no-op inside the child — no `subagent` tool,
+  no `/subagents`. The child's UI dialogs (`select`, `confirm`, `input`, `editor`) are
+  **auto-cancelled** and noted in the transcript, because nobody can answer them from here.
 - `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
   (override: `PI_CLI_PATH`).
 - One turn caps at 30 minutes; when it expires the turn is aborted and the process stays alive.

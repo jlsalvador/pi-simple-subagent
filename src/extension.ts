@@ -33,12 +33,12 @@ const parameters = Type.Object({
 	model: Type.Optional(
 		Type.String({ description: "Model override as provider/model (default: the model selected in this session)" }),
 	),
-	extensions: Type.Optional(
-		Type.Boolean({ description: "Load Pi extensions in the subagent (default false: no recursion, no RPC UI stalls)" }),
-	),
 });
 
 export default function subagentExtension(pi: ExtensionAPI) {
+	// Inside a subagent (spawned by this extension): turn the whole extension off — no
+	// subagent-of-subagent recursion and no /subagents command in the child.
+	if (process.env.PI_SUBAGENT_CHILD) return;
 	const subagents: Subagent[] = [];
 
 	const running = () => subagents.filter((subagent) => subagent.status === "running").length;
@@ -86,7 +86,6 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				cwd: params.cwd,
 				// Default: the model selected in this session (PI_SUBAGENT_MODEL overrides it for cost control).
 				model: params.model ?? process.env.PI_SUBAGENT_MODEL ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
-				extensions: params.extensions,
 			});
 			keep(ctx, subagent);
 			status(ctx);
