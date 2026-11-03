@@ -5,11 +5,21 @@
  * session events (streamed transcript), `getState()` (model, session file) and
  * commands (abort, steer, prompt).
  */
-import { RpcClient, type JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readFileSync,
+	readSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	type JsonAgentSessionEvent,
+	RpcClient,
+} from "@earendil-works/pi-coding-agent";
 /** Hard cap for a single turn of a subagent (tool waits this long). */
 export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 /** Keep at most this many subagents alive for inspection. */
@@ -73,7 +83,10 @@ export class Subagent {
 		// A single `--model provider/model` reference. The child keeps its extensions
 		// (custom/built-in providers such as llama.cpp need them) — no `--no-extensions`.
 		const modelRef = this.options.model ?? process.env.PI_SUBAGENT_MODEL;
-		const args: string[] = ["--session-dir", this.options.sessionDir ?? defaultSessionDir()];
+		const args: string[] = [
+			"--session-dir",
+			this.options.sessionDir ?? defaultSessionDir(),
+		];
 		if (modelRef) args.push("--model", modelRef);
 
 		const client = new RpcClient({
@@ -105,7 +118,9 @@ export class Subagent {
 	async wait(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<"settled" | "timeout"> {
 		if (this.status !== "running") return "settled";
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const settled = new Promise<"settled">((done) => this.waiters.push(() => done("settled")));
+		const settled = new Promise<"settled">((done) =>
+			this.waiters.push(() => done("settled")),
+		);
 		const timeout = new Promise<"timeout">((done) => {
 			timer = setTimeout(() => done("timeout"), timeoutMs);
 		});
@@ -164,7 +179,8 @@ export class Subagent {
 			case "message_update": {
 				const update = event.assistantMessageEvent;
 				if (update.type === "text_delta") this.partial += update.delta;
-				if (event.usage?.totalTokens) this.tokens = Math.max(this.tokens, event.usage.totalTokens);
+				if (event.usage?.totalTokens)
+					this.tokens = Math.max(this.tokens, event.usage.totalTokens);
 				break;
 			}
 			case "message_end":
@@ -176,7 +192,9 @@ export class Subagent {
 				break;
 			case "tool_execution_start":
 				this.flush();
-				this.lines.push(`⏺ ${event.toolName} ${oneLine(previewArgs(event.args), 100)}`.trimEnd());
+				this.lines.push(
+					`⏺ ${event.toolName} ${oneLine(previewArgs(event.args), 100)}`.trimEnd(),
+				);
 				break;
 			case "tool_execution_end":
 				this.lines.push(
@@ -184,7 +202,9 @@ export class Subagent {
 				);
 				break;
 			case "auto_retry_start":
-				this.lines.push(`↻ retry ${event.attempt}/${event.maxAttempts}: ${oneLine(event.errorMessage, 120)}`);
+				this.lines.push(
+					`↻ retry ${event.attempt}/${event.maxAttempts}: ${oneLine(event.errorMessage, 120)}`,
+				);
 				break;
 			case "compaction_start":
 				this.lines.push("… compacting context");
@@ -201,12 +221,23 @@ export class Subagent {
 	 * subagent cannot block forever waiting for a client that nobody sees.
 	 */
 	private handleUiRequest(request: UiRequest): void {
-		if (request.method !== "select" && request.method !== "confirm" && request.method !== "input" && request.method !== "editor") {
+		if (
+			request.method !== "select" &&
+			request.method !== "confirm" &&
+			request.method !== "input" &&
+			request.method !== "editor"
+		) {
 			return; // Fire-and-forget notifications/status updates.
 		}
 		const label = request.title ? `: ${oneLine(request.title, 60)}` : "";
-		this.lines.push(`⚠ subagent asked for UI (${request.method})${label} — cancelled`);
-		const stdin = (this.client as unknown as { process?: { stdin?: { write(data: string): void } } })?.process?.stdin;
+		this.lines.push(
+			`⚠ subagent asked for UI (${request.method})${label} — cancelled`,
+		);
+		const stdin = (
+			this.client as unknown as {
+				process?: { stdin?: { write(data: string): void } };
+			}
+		)?.process?.stdin;
 		const response =
 			request.method === "confirm"
 				? { type: "extension_ui_response", id: request.id, confirmed: false }
@@ -235,7 +266,10 @@ export class Subagent {
 		const message = error instanceof Error ? error.message : String(error);
 		this.error = message;
 		const stderr = this.client?.getStderr().trim();
-		if (stderr) this.lines.push(`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`);
+		if (stderr)
+			this.lines.push(
+				`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`,
+			);
 		this.settle("error");
 	}
 
@@ -255,10 +289,11 @@ export class Subagent {
 	}
 }
 
-
 function defaultSessionDir(): string {
-	if (process.env.PI_SUBAGENT_SESSION_DIR) return process.env.PI_SUBAGENT_SESSION_DIR;
-	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	if (process.env.PI_SUBAGENT_SESSION_DIR)
+		return process.env.PI_SUBAGENT_SESSION_DIR;
+	const agentDir =
+		process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 	return join(agentDir, "subagent-sessions");
 }
 
@@ -274,20 +309,27 @@ function resolveCliPath(): string {
 
 	// ESM resolution honors the package's "import" export, unlike createRequire().
 	try {
-		const resolved = (import.meta as unknown as { resolve?: (spec: string) => string }).resolve?.(
-			"@earendil-works/pi-coding-agent",
-		);
-		if (resolved) candidates.push(join(dirname(fileURLToPath(resolved)), "cli.js"));
+		const resolved = (
+			import.meta as unknown as { resolve?: (spec: string) => string }
+		).resolve?.("@earendil-works/pi-coding-agent");
+		if (resolved)
+			candidates.push(join(dirname(fileURLToPath(resolved)), "cli.js"));
 	} catch {
 		// Not resolvable from here; try the next candidate.
 	}
 
-	candidates.push(packageCliFrom(argv1), packageCliFrom(fileURLToPath(import.meta.url)));
+	candidates.push(
+		packageCliFrom(argv1),
+		packageCliFrom(fileURLToPath(import.meta.url)),
+	);
 
 	for (const candidate of candidates) {
-		if (candidate && existsSync(candidate) && isNodeScript(candidate)) return candidate;
+		if (candidate && existsSync(candidate) && isNodeScript(candidate))
+			return candidate;
 	}
-	throw new Error("Cannot locate the Pi CLI. Set PI_CLI_PATH to <pi-coding-agent>/dist/cli.js");
+	throw new Error(
+		"Cannot locate the Pi CLI. Set PI_CLI_PATH to <pi-coding-agent>/dist/cli.js",
+	);
 }
 
 /** Walk up from a file inside the installed package and find its own dist/cli.js. */
@@ -298,7 +340,9 @@ function packageCliFrom(file: string | undefined): string | undefined {
 		const manifest = join(dir, "package.json");
 		if (existsSync(manifest)) {
 			try {
-				const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+				const pkg = JSON.parse(readFileSync(manifest, "utf8")) as {
+					name?: string;
+				};
 				if (pkg.name === "@earendil-works/pi-coding-agent") {
 					const cli = join(dir, "dist", "cli.js");
 					if (existsSync(cli)) return cli;
@@ -333,7 +377,11 @@ export function textOf(message: { content?: unknown }): string {
 	if (!Array.isArray(content)) return "";
 	const parts: string[] = [];
 	for (const block of content) {
-		if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
+		if (
+			block &&
+			typeof block === "object" &&
+			(block as { type?: string }).type === "text"
+		) {
 			const text = (block as { text?: unknown }).text;
 			if (typeof text === "string") parts.push(text);
 		}
@@ -344,9 +392,15 @@ export function textOf(message: { content?: unknown }): string {
 function previewArgs(args: unknown): string {
 	if (!args || typeof args !== "object") return "";
 	const record = args as Record<string, unknown>;
-	const key = ["command", "path", "pattern", "query", "url", "description", "prompt"].find(
-		(name) => typeof record[name] === "string",
-	);
+	const key = [
+		"command",
+		"path",
+		"pattern",
+		"query",
+		"url",
+		"description",
+		"prompt",
+	].find((name) => typeof record[name] === "string");
 	if (key) return `${key}=${String(record[key])}`;
 	return JSON.stringify(args);
 }

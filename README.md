@@ -68,14 +68,14 @@ when the 20-subagent cap evicts it, or with `d` in `/subagents`.
 
 Consumed from RPC:
 
-| Signal | Use |
-|---|---|
-| `message_update` / `message_end` | live transcript and final answer |
-| `tool_execution_start/end` | `⏺ tool args` / `✓`, `✗` lines |
-| `auto_retry_start`, `compaction_start` | transcript notes |
-| `agent_settled` | turn end (`done` / `aborted` status) |
-| `get_state` | model and session file |
-| `abort`, `steer`, `prompt` | overlay `a` and `s` keys |
+| Signal                                 | Use                                  |
+| -------------------------------------- | ------------------------------------ |
+| `message_update` / `message_end`       | live transcript and final answer     |
+| `tool_execution_start/end`             | `⏺ tool args` / `✓`, `✗` lines       |
+| `auto_retry_start`, `compaction_start` | transcript notes                     |
+| `agent_settled`                        | turn end (`done` / `aborted` status) |
+| `get_state`                            | model and session file               |
+| `abort`, `steer`, `prompt`             | overlay `a` and `s` keys             |
 
 ## Deliberate limits
 
