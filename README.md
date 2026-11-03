@@ -1,0 +1,98 @@
+# pi-simple-subagent
+
+KISS subagents for [Pi](https://pi.dev): **one subagent = one `pi --mode rpc` process**.
+No frameworks, no global state, no layers: the child is driven by `RpcClient` (the official RPC
+client), and everything the UI shows comes from that channel.
+
+- **`subagent` tool**: the model delegates a self-contained task and gets the final answer back.
+  Several calls in one assistant message run in parallel.
+- **`/subagents`**: pick a subagent to open an overlay with its live transcript, status, model,
+  tokens and session path. Keys: `a` abort, `s` steer / follow-up, `d` drop (kill the process),
+  `q` close, `↑↓`/`PgUp`/`PgDn`/`g`/`G` scroll.
+
+## Install
+
+It is already linked at `~/.pi/agent/extensions/pi-simple-subagent`; Pi discovers it on start and
+`/reload` reloads it. Alternatives:
+
+```bash
+# manual symlink (current setup)
+ln -sfn /home/jlsalvador/src/pi-simple-subagent ~/.pi/agent/extensions/pi-simple-subagent
+
+# or as a local package (declared in settings.json)
+pi install ./path/to/pi-simple-subagent
+
+# try it without installing
+pi -e /home/jlsalvador/src/pi-simple-subagent
+```
+
+## Development
+
+Pi injects the `@earendil-works/*` packages at runtime; link them for an editor/typecheck session:
+
+```bash
+G="$HOME/.bun/install/global/node_modules"   # or: G="$(npm root -g)"
+mkdir -p node_modules/@earendil-works node_modules
+for package in pi-coding-agent pi-tui; do
+  ln -sfn "$G/@earendil-works/$package" "node_modules/@earendil-works/$package"
+done
+ln -sfn "$G/typebox" node_modules/typebox
+ln -sfn "$G/@types" node_modules/@types
+
+node scripts/check-load.mjs                  # extension loads + /subagents registered (no model call)
+bunx -p typescript@5 tsc -p tsconfig.json    # typecheck
+```
+
+## Model
+
+By default a subagent uses **the model selected in the current session** (it is passed explicitly
+as `--provider`/`--model` to the child instead of letting the child resolve its own default).
+
+Precedence:
+
+1. `model` parameter of the tool (`provider/model`),
+2. `PI_SUBAGENT_MODEL` environment variable (`provider/model`) — handy to pin every subagent to a
+   cheap or local model,
+3. the parent session's model.
+
+```bash
+export PI_SUBAGENT_MODEL=llama.cpp/unsloth/Qwen3.8-27B-GGUF:Q2_K_XL
+```
+
+## Sessions and inspection
+
+Every subagent writes its own session under `~/.pi/agent/subagent-sessions/` (override:
+`PI_SUBAGENT_SESSION_DIR`; the exact path is returned in the tool result and shown in the overlay).
+When a turn ends the process stays alive so it can still be inspected; it is closed on Pi shutdown,
+when the 20-subagent cap evicts it, or with `d` in `/subagents`.
+
+Consumed from RPC:
+
+| Signal | Use |
+|---|---|
+| `message_update` / `message_end` | live transcript and final answer |
+| `tool_execution_start/end` | `⏺ tool args` / `✓`, `✗` lines |
+| `auto_retry_start`, `compaction_start` | transcript notes |
+| `agent_settled` | turn end (`done` / `aborted` status) |
+| `get_state` | model and session file |
+| `abort`, `steer`, `prompt` | overlay `a` and `s` keys |
+
+## Deliberate limits
+
+- The child starts with `--no-extensions`: no subagent recursion and no MCP inside a subagent.
+  `extensions: true` enables them; in that case the child's UI dialogs (`select`, `confirm`,
+  `input`, `editor`) are **auto-cancelled** and noted in the transcript, because nobody can answer
+  them from here.
+- `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
+  (override: `PI_CLI_PATH`).
+- One turn caps at 30 minutes; when it expires the turn is aborted and the process stays alive.
+- `scratch/` holds manual smoke tests that **make real model calls** (nothing runs them
+  automatically).
+
+## Layout
+
+```
+src/extension.ts   `subagent` tool + `/subagents` command + footer status
+src/subagent.ts    RPC child process, transcript, abort/steer, session
+src/viewer.ts      TUI overlay (transcript + scrolling + actions)
+```

@@ -1,0 +1,383 @@
+/**
+ * One subagent = one `pi --mode rpc` child process driven through RpcClient.
+ *
+ * Everything the parent needs to inspect a subagent comes from that RPC channel:
+ * session events (streamed transcript), `getState()` (model, session file) and
+ * commands (abort, steer, prompt).
+ */
+import { RpcClient, type JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+/** Hard cap for a single turn of a subagent (tool waits this long). */
+export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+/** Keep at most this many subagents alive for inspection. */
+export const MAX_SUBAGENTS = 20;
+
+export type SubagentStatus = "running" | "done" | "aborted" | "error";
+
+/** Extension UI request as emitted by Pi in RPC mode (not in JsonAgentSessionEvent). */
+interface UiRequest {
+	id: string;
+	method: string;
+	title?: string;
+}
+
+export interface SpawnOptions {
+	prompt: string;
+	label?: string;
+	cwd?: string;
+	/**
+	 * `provider/model`. Model ids may contain slashes; the first one splits.
+	 * Default: PI_SUBAGENT_MODEL, then whatever the child resolves from settings.
+	 */
+	model?: string;
+	/** Load Pi extensions in the child (off by default: no recursion, no RPC UI stalls). */
+	extensions?: boolean;
+	/** Override the session directory (default: <agent dir>/subagent-sessions). */
+	sessionDir?: string;
+}
+
+let nextId = 1;
+
+export class Subagent {
+	readonly id = `sa-${nextId++}`;
+	readonly label: string;
+	readonly prompt: string;
+	readonly startedAt = Date.now();
+
+	status: SubagentStatus = "running";
+	/** Final answer of the last assistant turn. */
+	result = "";
+	error?: string;
+	model = "";
+	tokens = 0;
+	sessionFile?: string;
+	durationMs = 0;
+
+	/** Finished transcript lines plus the line currently streaming. */
+	readonly lines: string[] = [];
+	partial = "";
+
+	private client: RpcClient | null = null;
+	private unsubscribe: () => void = () => {};
+	private readonly listeners = new Set<() => void>();
+	private readonly waiters: Array<() => void> = [];
+
+	constructor(private readonly options: SpawnOptions) {
+		const label = options.label?.trim();
+		this.label = label ? oneLine(label, 60) : firstWords(options.prompt);
+		this.prompt = options.prompt;
+	}
+
+	async start(): Promise<void> {
+		const { provider, model } = splitModel(this.options.model ?? process.env.PI_SUBAGENT_MODEL);
+		const args = [
+			"--session-dir",
+			this.options.sessionDir ?? defaultSessionDir(),
+			// `=` form: a label starting with "-" must not be parsed as a flag.
+			`--name=${this.label}`,
+		];
+		if (!this.options.extensions) args.push("--no-extensions");
+
+		const client = new RpcClient({
+			cliPath: resolveCliPath(),
+			cwd: this.options.cwd,
+			provider,
+			model,
+			args,
+		});
+		this.client = client;
+		this.unsubscribe = client.onEvent((event) => this.handleEvent(event));
+		await client.start();
+
+		const state = await client.getState().catch(() => undefined);
+		if (state) {
+			this.sessionFile = state.sessionFile;
+			if (state.model) this.model = `${state.model.provider}/${state.model.id}`;
+		}
+
+		this.push(`❯ ${oneLine(this.prompt, 500)}`);
+		const disposition = await client.prompt(this.prompt);
+		// An extension consumed the prompt: no run started, nothing to wait for.
+		if (disposition === "handled") this.settle("done");
+		this.changed();
+	}
+
+	/** Resolve when the current turn settles, aborting the subagent on timeout. */
+	async wait(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<"settled" | "timeout"> {
+		if (this.status !== "running") return "settled";
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settled = new Promise<"settled">((done) => this.waiters.push(() => done("settled")));
+		const timeout = new Promise<"timeout">((done) => {
+			timer = setTimeout(() => done("timeout"), timeoutMs);
+		});
+		const outcome = await Promise.race([settled, timeout]);
+		if (timer) clearTimeout(timer);
+		if (outcome === "timeout") await this.abort();
+		return outcome;
+	}
+
+	/** Abort the running turn. The process stays alive so it can still be inspected. */
+	async abort(): Promise<void> {
+		if (this.status !== "running" || !this.client) return;
+		this.push("(abort requested)");
+		await this.client.abort().catch(() => undefined);
+		// If the RPC channel never reports agent_settled, settle anyway.
+		setTimeout(() => this.settle("aborted"), 5_000).unref?.();
+	}
+
+	/** Steer the running turn, or start a follow-up turn when idle. */
+	async send(text: string): Promise<void> {
+		if (!this.client) throw new Error("subagent is not running");
+		this.push(`❯ ${oneLine(text, 500)}`);
+		if (this.status === "running") {
+			await this.client.steer(text);
+		} else {
+			this.status = "running";
+			this.error = undefined;
+			await this.client.prompt(text);
+		}
+		this.changed();
+	}
+
+	async dispose(): Promise<void> {
+		this.unsubscribe();
+		this.unsubscribe = () => {};
+		const client = this.client;
+		this.client = null;
+		await client?.stop().catch(() => undefined);
+	}
+
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	private handleEvent(event: JsonAgentSessionEvent): void {
+		// Not part of JsonAgentSessionEvent, but RpcClient forwards every non-response record.
+		if ((event as { type: string }).type === "extension_ui_request") {
+			this.handleUiRequest(event as unknown as UiRequest);
+			return;
+		}
+		switch (event.type) {
+			case "message_start":
+				if (event.message.role === "assistant") this.flush();
+				break;
+			case "message_update": {
+				const update = event.assistantMessageEvent;
+				if (update.type === "text_delta") this.partial += update.delta;
+				if (event.usage?.totalTokens) this.tokens = Math.max(this.tokens, event.usage.totalTokens);
+				break;
+			}
+			case "message_end":
+				if (event.message.role === "assistant") {
+					const text = textOf(event.message);
+					if (text.trim()) this.result = text;
+					this.flush();
+				}
+				break;
+			case "tool_execution_start":
+				this.flush();
+				this.lines.push(`⏺ ${event.toolName} ${oneLine(previewArgs(event.args), 100)}`.trimEnd());
+				break;
+			case "tool_execution_end":
+				this.lines.push(
+					`${event.isError ? "✗" : "✓"} ${event.toolName}${event.durationMs ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : ""}`,
+				);
+				break;
+			case "auto_retry_start":
+				this.lines.push(`↻ retry ${event.attempt}/${event.maxAttempts}: ${oneLine(event.errorMessage, 120)}`);
+				break;
+			case "compaction_start":
+				this.lines.push("… compacting context");
+				break;
+			case "agent_settled":
+				this.settle(event.aborted ? "aborted" : "done");
+				break;
+		}
+		this.changed();
+	}
+
+	/**
+	 * Answer RPC extension UI dialogs with a cancel, so an extension-enabled
+	 * subagent cannot block forever waiting for a client that nobody sees.
+	 */
+	private handleUiRequest(request: UiRequest): void {
+		if (request.method !== "select" && request.method !== "confirm" && request.method !== "input" && request.method !== "editor") {
+			return; // Fire-and-forget notifications/status updates.
+		}
+		const label = request.title ? `: ${oneLine(request.title, 60)}` : "";
+		this.lines.push(`⚠ subagent asked for UI (${request.method})${label} — cancelled`);
+		const stdin = (this.client as unknown as { process?: { stdin?: { write(data: string): void } } })?.process?.stdin;
+		const response =
+			request.method === "confirm"
+				? { type: "extension_ui_response", id: request.id, confirmed: false }
+				: { type: "extension_ui_response", id: request.id, cancelled: true };
+		try {
+			stdin?.write(`${JSON.stringify(response)}\n`);
+		} catch {
+			// Channel already closed; nothing to answer.
+		}
+		this.changed();
+	}
+	private settle(status: Exclude<SubagentStatus, "running">): void {
+		if (this.status !== "running") return;
+		this.flush();
+		this.status = status;
+		this.durationMs = Date.now() - this.startedAt;
+		this.lines.push(
+			`■ ${status} in ${(this.durationMs / 1000).toFixed(1)}s${this.tokens ? ` · ${formatTokens(this.tokens)} tok` : ""}`,
+		);
+		for (const waiter of this.waiters.splice(0)) waiter();
+		this.changed();
+	}
+
+	/** Mark the subagent as failed before it ever settled (spawn errors, crashes). */
+	fail(error: unknown): void {
+		const message = error instanceof Error ? error.message : String(error);
+		this.error = message;
+		const stderr = this.client?.getStderr().trim();
+		if (stderr) this.lines.push(`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`);
+		this.settle("error");
+	}
+
+	push(line: string): void {
+		this.lines.push(line);
+		this.changed();
+	}
+
+	private flush(): void {
+		const text = this.partial.trimEnd();
+		if (text.trim()) this.lines.push(text);
+		this.partial = "";
+	}
+
+	private changed(): void {
+		for (const listener of this.listeners) listener();
+	}
+}
+
+function splitModel(model: string | undefined): { provider?: string; model?: string } {
+	if (!model) return {};
+	const slash = model.indexOf("/");
+	if (slash <= 0) return { model };
+	return { provider: model.slice(0, slash), model: model.slice(slash + 1) };
+}
+
+function defaultSessionDir(): string {
+	if (process.env.PI_SUBAGENT_SESSION_DIR) return process.env.PI_SUBAGENT_SESSION_DIR;
+	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	return join(agentDir, "subagent-sessions");
+}
+
+/**
+ * Locate the Pi CLI entry point runnable with `node` (RpcClient spawns it that way).
+ * The current process (argv[1]) is the most trustworthy source; the package
+ * lookup covers hosts launched from another entry point.
+ */
+function resolveCliPath(): string {
+	const candidates: Array<string | undefined> = [process.env.PI_CLI_PATH];
+	const argv1 = process.argv[1];
+	if (argv1) candidates.push(argv1);
+
+	// ESM resolution honors the package's "import" export, unlike createRequire().
+	try {
+		const resolved = (import.meta as unknown as { resolve?: (spec: string) => string }).resolve?.(
+			"@earendil-works/pi-coding-agent",
+		);
+		if (resolved) candidates.push(join(dirname(fileURLToPath(resolved)), "cli.js"));
+	} catch {
+		// Not resolvable from here; try the next candidate.
+	}
+
+	candidates.push(packageCliFrom(argv1), packageCliFrom(fileURLToPath(import.meta.url)));
+
+	for (const candidate of candidates) {
+		if (candidate && existsSync(candidate) && isNodeScript(candidate)) return candidate;
+	}
+	throw new Error("Cannot locate the Pi CLI. Set PI_CLI_PATH to <pi-coding-agent>/dist/cli.js");
+}
+
+/** Walk up from a file inside the installed package and find its own dist/cli.js. */
+function packageCliFrom(file: string | undefined): string | undefined {
+	if (!file) return undefined;
+	let dir = dirname(file);
+	for (let depth = 0; depth < 8; depth++) {
+		const manifest = join(dir, "package.json");
+		if (existsSync(manifest)) {
+			try {
+				const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+				if (pkg.name === "@earendil-works/pi-coding-agent") {
+					const cli = join(dir, "dist", "cli.js");
+					if (existsSync(cli)) return cli;
+				}
+			} catch {
+				// Unreadable manifest; keep walking.
+			}
+		}
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return undefined;
+}
+
+function isNodeScript(path: string): boolean {
+	if (path.endsWith(".mjs") || path.endsWith(".js")) return true;
+	try {
+		const fd = openSync(path, "r");
+		const head = Buffer.alloc(160);
+		const read = readSync(fd, head, 0, head.length, 0);
+		closeSync(fd);
+		return head.subarray(0, read).toString("utf8").includes("node");
+	} catch {
+		return false;
+	}
+}
+
+export function textOf(message: { content?: unknown }): string {
+	const content = message.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block && typeof block === "object" && (block as { type?: string }).type === "text") {
+			const text = (block as { text?: unknown }).text;
+			if (typeof text === "string") parts.push(text);
+		}
+	}
+	return parts.join("\n");
+}
+
+function previewArgs(args: unknown): string {
+	if (!args || typeof args !== "object") return "";
+	const record = args as Record<string, unknown>;
+	const key = ["command", "path", "pattern", "query", "url", "description", "prompt"].find(
+		(name) => typeof record[name] === "string",
+	);
+	if (key) return `${key}=${String(record[key])}`;
+	return JSON.stringify(args);
+}
+
+export function firstWords(text: string, count = 6): string {
+	const words = text.trim().split(/\s+/).slice(0, count).join(" ");
+	return oneLine(words || text, 40);
+}
+
+export function oneLine(text: string, max: number): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+export function formatTokens(tokens: number): string {
+	return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+}
+
+export function formatDuration(ms: number): string {
+	const seconds = ms / 1000;
+	if (seconds < 60) return `${seconds.toFixed(1)}s`;
+	const minutes = Math.floor(seconds / 60);
+	return `${minutes}m${Math.round(seconds % 60)}s`;
+}
