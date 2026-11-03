@@ -1,6 +1,6 @@
 /** Live transcript overlay for one subagent. */
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { formatDuration, formatTokens, oneLine, type Subagent } from "./subagent.ts";
 
@@ -67,9 +67,11 @@ export async function openSubagentViewer(
 				render(width: number): string[] {
 					if (cachedWidth === width) return cachedLines;
 
-					const budget = Math.max(4, Math.min(Math.floor((tui.terminal?.rows ?? 24) * 0.85) - 4, 40));
+					// The box takes one column on each side, so the content is inset by 2.
+					const contentWidth = Math.max(1, width - 2);
+					const budget = Math.max(3, Math.min(Math.floor((tui.terminal?.rows ?? 24) * 0.85) - 5, 40));
 					const wrapped = textLines().flatMap((line) => {
-						const rows = wrapTextWithAnsi(line, width);
+						const rows = wrapTextWithAnsi(line, contentWidth);
 						return rows.length ? rows : [""];
 					});
 
@@ -79,22 +81,30 @@ export async function openSubagentViewer(
 					scrollTop = Math.max(0, Math.min(scrollTop, max));
 					layout = { start: scrollTop, end: scrollTop + height, max };
 
-					const body = wrapped.slice(layout.start, layout.end).map((line) => truncateToWidth(line, width));
-					while (body.length < height) body.push("");
+					const body = wrapped
+						.slice(layout.start, layout.end)
+						.map((line) => boxLine(truncateToWidth(line, contentWidth), contentWidth, theme));
+					while (body.length < height) body.push(boxLine("", contentWidth, theme));
 
-					const header = truncateToWidth(headerLine(subagent, theme), width);
-					const rule = truncateToWidth(theme.fg("dim", "─".repeat(width)), width);
+					const header = boxLine(truncateToWidth(headerLine(subagent, theme), contentWidth), contentWidth, theme);
 					const hint =
 						subagent.status === "running"
 							? "↑↓ scroll · a abort · s send · d drop · q close"
 							: "↑↓ scroll · s follow-up · d drop · q close";
-					const footer = truncateToWidth(
-						theme.fg("dim", `${hint}  ${layout.start + 1}-${layout.end}/${wrapped.length}`),
-						width,
+					const footer = boxLine(
+						truncateToWidth(theme.fg("dim", `${hint}  ${layout.start + 1}-${layout.end}/${wrapped.length}`), contentWidth),
+						contentWidth,
+						theme,
 					);
 
 					cachedWidth = width;
-					cachedLines = [header, rule, ...body, footer];
+					cachedLines = [
+						boxBorder(width, theme, "top"),
+						header,
+						...body,
+						footer,
+						boxBorder(width, theme, "bottom"),
+					];
 					return cachedLines;
 				},
 				handleInput(data: string): void {
@@ -131,6 +141,21 @@ export async function openSubagentViewer(
 		},
 		{ overlay: true, overlayOptions: { width: "90%", maxHeight: "85%", margin: 1 } },
 	);
+}
+
+/** One row of the transcript box: a dim `│` on each side, content padded to the inner width. */
+function boxLine(content: string, contentWidth: number, theme: Theme): string {
+	const visible = visibleWidth(content);
+	const gap = contentWidth - visible;
+	const padded = gap > 0 ? content + " ".repeat(gap) : content;
+	return theme.fg("dim", "│") + padded + theme.fg("dim", "│");
+}
+
+/** Top or bottom edge of the transcript box, spanning the full width. */
+function boxBorder(width: number, theme: Theme, corner: "top" | "bottom"): string {
+	const left = corner === "top" ? "╭" : "╰";
+	const right = corner === "top" ? "╮" : "╯";
+	return theme.fg("dim", `${left}${"─".repeat(Math.max(0, width - 2))}${right}`);
 }
 
 function headerLine(subagent: Subagent, theme: Theme): string {

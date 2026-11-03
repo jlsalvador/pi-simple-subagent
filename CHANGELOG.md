@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1]
+
+- `/subagents` overlay now draws a rounded box border around the transcript.
+- Subagents keep their own extensions so the session model (e.g. a `llama.cpp` local model)
+  resolves; recursion is prevented with a `PI_SUBAGENT_CHILD` env gate instead of `--no-extensions`.
+- Model is passed as a single `--model provider/model`; dropped the flaky `--name` flag.
+
 ## [0.1.0]
 
 - `subagent` tool: spawns one `pi --mode rpc` child per subagent, waits for the turn and returns
