@@ -1,6 +1,15 @@
 /** Live transcript overlay for one subagent. */
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	Key,
+	matchesKey,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+	type Component,
+	type OverlayHandle,
+	type OverlayOptions,
+} from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { formatDuration, formatTokens, oneLine, type Subagent } from "./subagent.ts";
 
@@ -19,12 +28,58 @@ const STATUS_COLOR = {
 	error: "error",
 } as const;
 
+// Fullscreen frame margins: 1 line/column on each side, plus extra space at the
+// bottom so the terminal dock (input editor + footer) stays visible.
+const FULLSCREEN_MARGINS = { top: 1, left: 1, right: 1, bottom: 6 } as const;
+// The terminal must be this big before fullscreen is allowed.
+const FULLSCREEN_MIN_CONTENT_WIDTH = 100;
+const FULLSCREEN_MIN_CONTENT_HEIGHT = 34;
 const STATUS_ICON = {
 	running: "◉",
 	done: "●",
 	aborted: "◌",
 	error: "✗",
 } as const;
+
+/** Empty-state box: the same frame, a message instead of a transcript. */
+async function openEmptySubagentViewer(ctx: ExtensionContext): Promise<ViewerResult> {
+	return ctx.ui.custom<ViewerResult>(
+		(_tui, theme, _keybindings, done) => {
+			return {
+				render: (width: number) => {
+					const contentWidth = Math.max(1, width - 2);
+					const message = boxLine(
+						truncateToWidth(theme.fg("dim", " No subagents in this session yet."), contentWidth),
+						contentWidth,
+						theme,
+					);
+					const footer = boxLine(truncateToWidth(theme.fg("dim", " q/x close"), contentWidth), contentWidth, theme);
+					return [
+						boxBorder(width, theme, "top"),
+						message,
+						footer,
+						boxBorder(width, theme, "bottom"),
+					];
+				},
+				handleInput: (data: string) => {
+					if (data === "q" || data === "x" || matchesKey(data, Key.escape)) {
+						done({ action: "close", index: 0 });
+					}
+				},
+				invalidate: () => {},
+			};
+		},
+		{
+			overlay: true,
+			overlayOptions: {
+				width: "60%",
+				maxHeight: "85%",
+				margin: 1,
+				anchor: "top-right",
+			},
+		},
+	);
+}
 
 /**
  * Show the transcript and resolve with the action chosen by the user.
@@ -36,46 +91,88 @@ export async function openSubagentViewer(
 	subagents: Subagent[],
 	initialIndex: number,
 ): Promise<ViewerResult> {
+	if (subagents.length === 0) {
+		if (ctx.mode !== "tui") {
+			ctx.ui.notify("No subagents in this session yet.", "info");
+			return { action: "close", index: 0 };
+		}
+		return openEmptySubagentViewer(ctx);
+	}
+
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify(plainTranscript(subagents[initialIndex] ?? subagents[0]), "info");
 		return { action: "close", index: 0 };
 	}
 
+	let currentHandle: OverlayHandle | null = null;
 	return ctx.ui.custom<ViewerResult>(
 		(tui, theme, _keybindings, done) => {
 			let index = Math.max(0, Math.min(initialIndex, subagents.length - 1));
+			let mode: "list" | "detail" = "list";
+			let listTop = 0;
+			let listHeight = 3;
 			let scrollTop = 0;
 			let follow = true;
 			let cachedWidth = -1;
 			let cachedLines: string[] = [];
 			let layout = { start: 0, end: 0, max: 0 };
-			let unsubscribe: (() => void) | null = null;
+			let lastContentWidth = 1;
+			let wrap = true;
+			let fullscreen = false;
+			let notice: string | undefined;
+			let component: Component & { dispose(): void };
+
+			const canFullscreen = () => {
+				const cols = process.stdout.columns ?? 0;
+				const rows = process.stdout.rows ?? 0;
+				return (
+					cols - FULLSCREEN_MARGINS.left - FULLSCREEN_MARGINS.right >= FULLSCREEN_MIN_CONTENT_WIDTH &&
+					rows - FULLSCREEN_MARGINS.top - FULLSCREEN_MARGINS.bottom >= FULLSCREEN_MIN_CONTENT_HEIGHT
+				);
+			};
+
+			const optionsFor = (): OverlayOptions =>
+				fullscreen
+					? {
+							anchor: "top-left",
+							width: "100%",
+							maxHeight: Math.max(
+								1,
+								(process.stdout.rows ?? 0) - FULLSCREEN_MARGINS.top - FULLSCREEN_MARGINS.bottom,
+							),
+							margin: FULLSCREEN_MARGINS,
+						}
+					: {
+							width: "60%",
+							maxHeight: "85%",
+							margin: 1,
+							anchor: "top-right",
+						};
+
+			const rePresent = () => {
+				currentHandle?.hide();
+				currentHandle = tui.showOverlay(component, optionsFor());
+			};
 
 			const invalidate = () => {
 				cachedWidth = -1;
 				cachedLines = [];
 			};
-			const subscribe = () => {
-				unsubscribe?.();
-				unsubscribe = subagents[index].subscribe(() => {
+			// Every agent is watched so the list rows stay live while any view is open.
+			const unsubscribes: (() => void)[] = subagents.map((agent) =>
+				agent.subscribe(() => {
 					invalidate();
 					tui.requestRender();
-				});
-			};
-			subscribe();
+				}),
+			);
 
-			// The shared list can shrink (cap eviction); never let `index` run off the end.
 			const current = () => subagents[Math.min(index, subagents.length - 1)];
 
-			const setAgent = (delta: number) => {
-				const next = Math.max(0, Math.min(subagents.length - 1, index + delta));
-				if (next === index) return;
-				index = next;
-				scrollTop = 0;
-				follow = true;
-				invalidate();
-				subscribe();
-				tui.requestRender();
+			const textLines = () => {
+				const s = current();
+				const all = [...s.lines];
+				if (s.partial.trim()) all.push(s.partial);
+				return all.length ? all : ["(waiting for output…)"];
 			};
 
 			const scrollBy = (delta: number) => {
@@ -85,90 +182,244 @@ export async function openSubagentViewer(
 				tui.requestRender();
 			};
 
-			const textLines = () => {
-				const s = current();
-				const all = [...s.lines];
-				if (s.partial.trim()) all.push(s.partial);
-				return all.length ? all : ["(waiting for output…)"];
+			const listScrollBy = (delta: number) => {
+				index = Math.max(0, Math.min(subagents.length - 1, index + delta));
+				invalidate();
+				tui.requestRender();
 			};
 
-			return {
-				render(width: number): string[] {
-					if (cachedWidth === width) return cachedLines;
-					const s = current();
+			const setMode = (next: "list" | "detail") => {
+				mode = next;
+				scrollTop = 0;
+				follow = true;
+				invalidate();
+				tui.requestRender();
+			};
 
-					// The box takes one column on each side, so the content is inset by 2.
+			/**
+			 * Toggle wrap/truncate for the transcript. Keeps the cursor on the same logical
+			 * line by remapping the display-line scroll position to that line.
+			 */
+			const toggleWrap = () => {
+				const lines = textLines();
+				if (follow) {
+					wrap = !wrap;
+					invalidate();
+					tui.requestRender();
+					return;
+				}
+				const counts = (wrapMode: boolean) =>
+					lines.map((line) => (wrapMode ? Math.max(1, wrapTextWithAnsi(line, lastContentWidth).length) : 1));
+				let logical = 0;
+				let acc = 0;
+				const prev = counts(wrap);
+				while (logical + 1 < prev.length && acc + prev[logical] - 1 < scrollTop) {
+					acc += prev[logical];
+					logical += 1;
+				}
+				wrap = !wrap;
+				const next = counts(wrap);
+				let top = 0;
+				for (let i = 0; i < logical; i++) top += next[i];
+				scrollTop = top;
+				invalidate();
+				tui.requestRender();
+			};
+
+			const closeWith = (action: ViewerAction) => {
+				currentHandle?.hide();
+				currentHandle = null;
+				done({ action, index });
+			};
+
+			component = {
+				render: (width: number) => {
+					if (cachedWidth === width) return cachedLines;
+					// A terminal that shrank below the fullscreen minimum drops back to the window.
+					if (fullscreen && !canFullscreen()) {
+						fullscreen = false;
+						rePresent();
+					}
 					const contentWidth = Math.max(1, width - 2);
-					const budget = Math.max(3, Math.min(Math.floor((tui.terminal?.rows ?? 24) * 0.85) - 5, 40));
-					const wrapped = textLines().flatMap((line) => {
-						const rows = wrapTextWithAnsi(line, contentWidth);
+					lastContentWidth = contentWidth;
+					const inner = Math.max(1, contentWidth - 1);
+
+					if (mode === "list") {
+						const footerLines = wrapTextWithAnsi(theme.fg("dim", "↑/↓ select · → open · f fullscreen · q/x close"), inner);
+						const termRows = tui.terminal?.rows ?? 24;
+						const budget = Math.max(
+							3,
+							fullscreen
+								? termRows - FULLSCREEN_MARGINS.top - FULLSCREEN_MARGINS.bottom - (5 + footerLines.length)
+								: Math.min(Math.floor(termRows * 0.85) - (5 + footerLines.length), 40),
+						);
+						listHeight = budget;
+						const maxTop = Math.max(0, subagents.length - listHeight);
+						listTop = Math.max(0, Math.min(listTop, maxTop));
+						if (index < listTop) listTop = index;
+						else if (index >= listTop + listHeight) listTop = index - listHeight + 1;
+
+						const running = subagents.filter((agent) => agent.status === "running").length;
+						const header = boxLine(
+							" " +
+								truncateToWidth(
+									theme.fg(
+										"dim",
+										`${subagents.length} subagent${subagents.length === 1 ? "" : "s"} · ${running} running`,
+									),
+									inner,
+								),
+							contentWidth,
+							theme,
+						);
+
+						const body: string[] = [];
+						for (let i = listTop; i < Math.min(subagents.length, listTop + listHeight); i++) {
+							const agent = subagents[i];
+							const selected = i === index;
+							const plain = (text: string) => (selected ? text : theme.fg("dim", text));
+							const parts: string[] = [
+								plain(agent.id),
+								theme.fg(STATUS_COLOR[agent.status], `${STATUS_ICON[agent.status]} ${agent.status}`),
+								plain(agent.label),
+							];
+							if (agent.model) parts.push(theme.fg("dim", agent.model));
+							const duration = agent.status === "running" ? Date.now() - agent.startedAt : agent.durationMs;
+							if (duration > 0) parts.push(theme.fg("dim", formatDuration(duration)));
+							if (agent.tokens) parts.push(theme.fg("dim", `${formatTokens(agent.tokens)} tok`));
+							const line = truncateToWidth(`${selected ? "›" : " "} ${parts.join(" · ")}`, inner);
+							body.push(boxLine(line, contentWidth, theme));
+						}
+						while (body.length < listHeight) body.push(boxLine("", contentWidth, theme));
+						if (notice) body.push(boxLine(" " + truncateToWidth(theme.fg("warning", notice), inner), contentWidth, theme));
+
+						cachedWidth = width;
+						cachedLines = [
+							boxBorder(width, theme, "top"),
+							header,
+							boxLine("", contentWidth, theme),
+							...body,
+							boxLine("", contentWidth, theme),
+							...footerLines.map((line) => boxLine(" " + line, contentWidth, theme)),
+							boxBorder(width, theme, "bottom"),
+						];
+						return cachedLines;
+					}
+
+					const s = current();
+					const actions = s.status === "running" ? "a abort · s send" : "s follow-up";
+					const display = textLines().flatMap((line) => {
+						if (!wrap) return [line];
+						const rows = wrapTextWithAnsi(line, inner);
 						return rows.length ? rows : [""];
 					});
+					const footerTextFor = (p: { top: number; height: number }) =>
+						`← back · ↑↓/PgUp/PgDn scroll · ${wrap ? "w truncate" : "w wrap"} · f fullscreen · ${actions} · d drop · q/x close  ·  ${p.top + 1}-${p.top + p.height}/${display.length}`;
+					const positionOf = (footerCount: number) => {
+						const rows = tui.terminal?.rows ?? 24;
+						const reserved = 5 + footerCount; // top/bottom borders, header, two gaps, footer
+						const budget = fullscreen
+							? rows - FULLSCREEN_MARGINS.top - FULLSCREEN_MARGINS.bottom - reserved
+							: Math.min(Math.floor(rows * 0.85) - reserved, 40);
+						const height = Math.min(Math.max(3, display.length), Math.max(3, budget));
+						const max = Math.max(0, display.length - height);
+						if (follow) scrollTop = max;
+						const top = Math.max(0, Math.min(scrollTop, max));
+						return { height, top };
+					};
+					const first = positionOf(1);
+					let footerLines = wrapTextWithAnsi(theme.fg("dim", footerTextFor(first)), inner);
+					const pos = footerLines.length > 1 ? positionOf(footerLines.length) : first;
+					if (pos !== first) footerLines = wrapTextWithAnsi(theme.fg("dim", footerTextFor(pos)), inner);
 
-					const height = Math.min(Math.max(3, wrapped.length), budget);
-					const max = Math.max(0, wrapped.length - height);
-					if (follow) scrollTop = max;
-					scrollTop = Math.max(0, Math.min(scrollTop, max));
-					layout = { start: scrollTop, end: scrollTop + height, max };
+					const max = Math.max(0, display.length - pos.height);
+					layout = { start: pos.top, end: pos.top + pos.height, max };
 
-					const body = wrapped
-						.slice(layout.start, layout.end)
-						.map((line) => boxLine(truncateToWidth(line, contentWidth), contentWidth, theme));
-					while (body.length < height) body.push(boxLine("", contentWidth, theme));
+					const body = display
+						.slice(pos.top, pos.top + pos.height)
+						.map((line) => boxLine(" " + truncateToWidth(line, inner), contentWidth, theme));
+					while (body.length < pos.height) body.push(boxLine("", contentWidth, theme));
+					if (notice) body.push(boxLine(" " + truncateToWidth(theme.fg("warning", notice), inner), contentWidth, theme));
 
-					const header = boxLine(truncateToWidth(headerLine(s, theme), contentWidth), contentWidth, theme);
-					const actions = s.status === "running" ? "a abort · s send" : "s follow-up";
-					const footerText = `←→ agent · ↑↓/PgUp/PgDn scroll · ${actions} · d drop · q/x close  ·  #${index + 1}/${subagents.length}  ${layout.start + 1}-${layout.end}/${wrapped.length}`;
-					const footer = boxLine(truncateToWidth(theme.fg("dim", footerText), contentWidth), contentWidth, theme);
+					const header = boxLine(" " + truncateToWidth(headerLine(s, theme), inner), contentWidth, theme);
 
 					cachedWidth = width;
 					cachedLines = [
 						boxBorder(width, theme, "top"),
 						header,
+						boxLine("", contentWidth, theme),
 						...body,
-						footer,
+						boxLine("", contentWidth, theme),
+						...footerLines.map((line) => boxLine(" " + line, contentWidth, theme)),
 						boxBorder(width, theme, "bottom"),
 					];
 					return cachedLines;
 				},
-				handleInput(data: string): void {
+				handleInput: (data: string) => {
+					notice = undefined;
 					if (data === "q" || data === "x" || matchesKey(data, Key.escape)) {
-						done({ action: "close", index });
-					} else if (matchesKey(data, Key.left)) {
-						setAgent(-1);
-					} else if (matchesKey(data, Key.right)) {
-						setAgent(1);
-					} else if (matchesKey(data, Key.up) || data === "k") {
-						scrollBy(-1);
-					} else if (matchesKey(data, Key.down) || data === "j") {
-						scrollBy(1);
-					} else if (matchesKey(data, Key.pageUp) || data === "\u0002") {
-						scrollBy(-(layout.end - layout.start));
-					} else if (matchesKey(data, Key.pageDown) || data === "\u0006") {
-						scrollBy(layout.end - layout.start);
-					} else if (matchesKey(data, Key.home) || data === "g") {
-						scrollTop = 0;
-						follow = false;
-						invalidate();
-						tui.requestRender();
-					} else if (matchesKey(data, Key.end) || data === "G") {
-						follow = true;
-						invalidate();
-						tui.requestRender();
-					} else if (data === "a") {
-						if (current().status === "running") void current().abort();
-					} else if (data === "s") {
-						done({ action: "send", index });
-					} else if (data === "d") {
-						done({ action: "drop", index });
+						closeWith("close");
+					} else if (data === "f" || data === "F") {
+						if (!fullscreen && !canFullscreen()) {
+							const minCols = FULLSCREEN_MARGINS.left + FULLSCREEN_MARGINS.right + FULLSCREEN_MIN_CONTENT_WIDTH;
+							const minRows = FULLSCREEN_MARGINS.top + FULLSCREEN_MARGINS.bottom + FULLSCREEN_MIN_CONTENT_HEIGHT;
+							notice = `Terminal too small for fullscreen (need at least ${minCols}x${minRows}).`;
+							invalidate();
+							tui.requestRender();
+						} else {
+							fullscreen = !fullscreen;
+							rePresent();
+						}
+					} else if (mode === "list") {
+						if (matchesKey(data, Key.up)) {
+							listScrollBy(-1);
+						} else if (matchesKey(data, Key.down)) {
+							listScrollBy(1);
+						} else if (matchesKey(data, Key.pageUp)) {
+							listScrollBy(-listHeight);
+						} else if (matchesKey(data, Key.pageDown)) {
+							listScrollBy(listHeight);
+						} else if (matchesKey(data, "return") || matchesKey(data, Key.right)) {
+							setMode("detail");
+						}
+					} else {
+						if (matchesKey(data, Key.left)) {
+							setMode("list");
+						} else if (matchesKey(data, Key.up) || data === "k") {
+							scrollBy(-1);
+						} else if (matchesKey(data, Key.down) || data === "j") {
+							scrollBy(1);
+						} else if (matchesKey(data, Key.pageUp) || data === "\u0002") {
+							scrollBy(-(layout.end - layout.start));
+						} else if (matchesKey(data, Key.pageDown) || data === "\u0006") {
+							scrollBy(layout.end - layout.start);
+						} else if (matchesKey(data, Key.home) || data === "g") {
+							scrollTop = 0;
+							follow = false;
+							invalidate();
+							tui.requestRender();
+						} else if (matchesKey(data, Key.end) || data === "G") {
+							follow = true;
+							invalidate();
+							tui.requestRender();
+						} else if (data === "w" || data === "W") {
+							toggleWrap();
+						} else if (data === "a") {
+							if (current().status === "running") void current().abort();
+						} else if (data === "s") {
+							closeWith("send");
+						} else if (data === "d") {
+							closeWith("drop");
+						}
 					}
 				},
 				invalidate,
 				dispose: () => {
-					unsubscribe?.();
-					unsubscribe = null;
+					for (const unsubscribe of unsubscribes) unsubscribe();
+					unsubscribes.length = 0;
 				},
 			};
+			return component;
 		},
 		{
 			overlay: true,
@@ -177,6 +428,9 @@ export async function openSubagentViewer(
 				maxHeight: "85%",
 				margin: 1,
 				anchor: "top-right",
+			},
+			onHandle: (handle) => {
+				currentHandle = handle;
 			},
 		},
 	);

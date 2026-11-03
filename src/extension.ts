@@ -10,6 +10,7 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import type { KeyId } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	DEFAULT_TIMEOUT_MS,
@@ -139,45 +140,49 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
 	// --- /subagents -----------------------------------------------------------
 
+	const openSubagentsViewer = async (ctx: ExtensionContext) => {
+		let index = 0;
+		while (true) {
+			const { action, index: ended } = await openSubagentViewer(ctx, subagents, index);
+			index = Math.min(ended, Math.max(0, subagents.length - 1));
+
+			if (action === "close") return;
+			// The list can become empty while open (last agent dropped or evicted); show the empty state.
+			if (subagents.length === 0) continue;
+			const subagent = subagents[index];
+
+			if (action === "send") {
+				const text = await ctx.ui.input(
+					`Message to ${subagent.id}`,
+					subagent.status === "running" ? "steer the current run" : "start a follow-up turn",
+				);
+				if (text?.trim()) {
+					try {
+						await subagent.send(text);
+					} catch (error) {
+						ctx.ui.notify(`Could not send: ${error instanceof Error ? error.message : String(error)}`, "error");
+					}
+				}
+				continue;
+			}
+
+			if (action === "drop") {
+				await drop(subagent);
+				status(ctx);
+				index = Math.min(index, Math.max(0, subagents.length - 1));
+				continue;
+			}
+		}
+	};
+
 	pi.registerCommand("subagents", {
 		description: "Inspect subagents: live transcript, abort, steer or drop",
-		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			if (subagents.length === 0) {
-				ctx.ui.notify("No subagents in this session yet.", "info");
-				return;
-			}
+		handler: async (_args: string, ctx: ExtensionCommandContext) => openSubagentsViewer(ctx),
+	});
 
-			let index = 0;
-			while (subagents.length > 0) {
-				const { action, index: ended } = await openSubagentViewer(ctx, subagents, index);
-				index = Math.min(ended, subagents.length - 1);
-				const subagent = subagents[index];
-
-				if (action === "close") return;
-
-				if (action === "send") {
-					const text = await ctx.ui.input(
-						`Message to ${subagent.id}`,
-						subagent.status === "running" ? "steer the current run" : "start a follow-up turn",
-					);
-					if (text?.trim()) {
-						try {
-							await subagent.send(text);
-						} catch (error) {
-							ctx.ui.notify(`Could not send: ${error instanceof Error ? error.message : String(error)}`, "error");
-						}
-					}
-					continue;
-				}
-
-				if (action === "drop") {
-					await drop(subagent);
-					status(ctx);
-					index = Math.min(index, subagents.length - 1);
-					continue;
-				}
-			}
-		},
+	pi.registerShortcut("ctrl+alt+a" satisfies KeyId, {
+		description: "Open the subagents viewer",
+		handler: (ctx) => void openSubagentsViewer(ctx),
 	});
 
 	// --- lifecycle ------------------------------------------------------------
