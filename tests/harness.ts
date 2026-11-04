@@ -1,5 +1,10 @@
 /** Fake Pi TUI, theme and context, so the overlay renders headlessly in tests. */
-import type { Subagent, SubagentStatus } from "../src/subagent.ts";
+import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type {
+	Subagent,
+	SubagentClient,
+	SubagentStatus,
+} from "../src/subagent.ts";
 import { openSubagentViewer, type ViewerResult } from "../src/viewer.ts";
 
 // Built from the code point so the source stays free of control characters.
@@ -68,7 +73,7 @@ export interface Overlay {
 export async function openOverlay(
 	subagents: Subagent[],
 	initialIndex = 0,
-	options: { rows?: number } = {},
+	options: { rows?: number; columns?: number } = {},
 ): Promise<Overlay> {
 	const state = {
 		result: undefined as ViewerResult | undefined,
@@ -76,7 +81,10 @@ export async function openOverlay(
 		overlayOptions: [] as unknown[],
 	};
 	const tui = {
-		terminal: { rows: options.rows ?? 24 },
+		terminal: {
+			rows: options.rows ?? 24,
+			columns: options.columns ?? 120,
+		},
 		requestRender: () => {
 			state.renders += 1;
 		},
@@ -168,36 +176,75 @@ export async function openHeadless(
 	return { result, notices };
 }
 
-/**
- * Run `test` with a fake terminal size, because fullscreen support is gated on it.
- * Restores the real (absent) getters afterwards.
- */
-export function withTerminalSize<T>(
-	cols: number,
-	rows: number,
-	test: () => T,
-): T {
-	const target = process.stdout as unknown as Record<string, unknown>;
-	const saved = {
-		columns: Object.getOwnPropertyDescriptor(target, "columns"),
-		rows: Object.getOwnPropertyDescriptor(target, "rows"),
+/** A stand-in for RpcClient: records calls and lets a test drive the event stream. */
+export class FakeRpcClient implements SubagentClient {
+	promptResult: unknown = "started";
+	promptError: Error | undefined;
+	startError: Error | undefined;
+	steerCalls: string[] = [];
+	abortCalls = 0;
+	exitHandler:
+		| ((code: number | null, signal: string | null) => void)
+		| undefined;
+	private listener: (event: JsonAgentSessionEvent) => void = () => {};
+
+	onEvent(listener: (event: JsonAgentSessionEvent) => void): () => void {
+		this.listener = listener;
+		return () => {
+			this.listener = () => {};
+		};
+	}
+	async start(): Promise<void> {
+		if (this.startError) throw this.startError;
+	}
+	async stop(): Promise<void> {}
+	async prompt(): Promise<unknown> {
+		if (this.promptError) throw this.promptError;
+		return this.promptResult;
+	}
+	async steer(text: string): Promise<unknown> {
+		this.steerCalls.push(text);
+		return "queued";
+	}
+	async abort(): Promise<unknown> {
+		this.abortCalls += 1;
+		return undefined;
+	}
+	async getState(): Promise<{
+		sessionFile?: string;
+		model?: { provider: string; id: string };
+	}> {
+		return {
+			sessionFile: "/tmp/session.jsonl",
+			model: { provider: "prov", id: "model" },
+		};
+	}
+	getStderr(): string {
+		return "";
+	}
+	process = {
+		once: (
+			_event: "exit",
+			listener: (code: number | null, signal: string | null) => void,
+		) => {
+			this.exitHandler = listener;
+			return this;
+		},
 	};
-	const define = (key: "columns" | "rows", value: number) => {
-		Object.defineProperty(target, key, {
-			value,
-			configurable: true,
-			writable: true,
+
+	emit(event: unknown): void {
+		this.listener(event as JsonAgentSessionEvent);
+	}
+	assistantMessage(text: string, totalTokens: number): void {
+		this.emit({
+			type: "message_end",
+			message: { role: "assistant", content: text, usage: { totalTokens } },
 		});
-	};
-	define("columns", cols);
-	define("rows", rows);
-	try {
-		return test();
-	} finally {
-		for (const key of ["columns", "rows"] as const) {
-			const descriptor = saved[key];
-			if (descriptor) Object.defineProperty(target, key, descriptor);
-			else Reflect.deleteProperty(target, key);
-		}
+	}
+	settle(aborted = false): void {
+		this.emit({ type: "agent_settled", aborted });
+	}
+	exit(code: number | null, signal: string | null = null): void {
+		this.exitHandler?.(code, signal);
 	}
 }

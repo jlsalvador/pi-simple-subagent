@@ -14,12 +14,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import {
-	formatDuration,
-	formatTokens,
-	oneLine,
-	type Subagent,
-} from "./subagent.ts";
+import { formatDuration, oneLine, type Subagent } from "./subagent.ts";
 
 export type ViewerAction = "close" | "send" | "drop";
 
@@ -146,9 +141,15 @@ export async function openSubagentViewer(
 			let notice: string | undefined;
 			let component: Component & { dispose(): void };
 
+			// One source of truth for the terminal size: the TUI's terminal when
+			// available (it also covers tests and non-tty hosts), stdout otherwise.
+			const terminalSize = () => ({
+				columns: tui.terminal?.columns ?? process.stdout.columns ?? 0,
+				rows: tui.terminal?.rows ?? process.stdout.rows ?? 0,
+			});
+
 			const canFullscreen = () => {
-				const cols = process.stdout.columns ?? 0;
-				const rows = process.stdout.rows ?? 0;
+				const { columns: cols, rows } = terminalSize();
 				return (
 					cols - FULLSCREEN_MARGINS.left - FULLSCREEN_MARGINS.right >=
 						FULLSCREEN_MIN_CONTENT_WIDTH &&
@@ -164,7 +165,7 @@ export async function openSubagentViewer(
 							width: "100%",
 							maxHeight: Math.max(
 								1,
-								(process.stdout.rows ?? 0) -
+								terminalSize().rows -
 									FULLSCREEN_MARGINS.top -
 									FULLSCREEN_MARGINS.bottom,
 							),
@@ -176,7 +177,6 @@ export async function openSubagentViewer(
 							margin: { top: 1, left: 1, right: 1 },
 							anchor: "top-right",
 						};
-
 			const rePresent = () => {
 				currentHandle?.hide();
 				currentHandle = tui.showOverlay(component, optionsFor());
@@ -186,11 +186,22 @@ export async function openSubagentViewer(
 				cachedWidth = -1;
 				cachedLines = [];
 			};
+			// Coalesce event-driven redraws: one streaming turn emits many deltas per second,
+			// and each redraw relayouts the whole transcript.
+			let renderTimer: NodeJS.Timeout | undefined;
+			const scheduleRender = () => {
+				if (renderTimer) return;
+				renderTimer = setTimeout(() => {
+					renderTimer = undefined;
+					tui.requestRender();
+				}, 50);
+				renderTimer.unref?.();
+			};
 			// Every agent is watched so the list rows stay live while any view is open.
 			const unsubscribes: (() => void)[] = subagents.map((agent) =>
 				agent.subscribe(() => {
 					invalidate();
-					tui.requestRender();
+					scheduleRender();
 				}),
 			);
 
@@ -284,14 +295,14 @@ export async function openSubagentViewer(
 							theme.fg("dim", "↑/↓ select · → open · f fullscreen · q/x close"),
 							inner,
 						);
-						const termRows = tui.terminal?.rows ?? 24;
+						const termRows = terminalSize().rows || 24;
 						const budget = Math.max(
 							3,
 							fullscreen
 								? termRows -
 										FULLSCREEN_MARGINS.top -
 										FULLSCREEN_MARGINS.bottom -
-										(5 + footerLines.length)
+										(5 + footerLines.length + (notice ? 1 : 0))
 								: LIST_VISIBLE_ROWS,
 						);
 						listHeight = budget;
@@ -335,17 +346,17 @@ export async function openSubagentViewer(
 								),
 								plain(agent.label),
 							];
-							if (agent.model) parts.push(theme.fg("dim", agent.model));
 							const duration =
 								agent.status === "running"
 									? Date.now() - agent.startedAt
 									: agent.durationMs;
 							if (duration > 0)
 								parts.push(theme.fg("dim", formatDuration(duration)));
-							if (agent.tokens)
-								parts.push(
-									theme.fg("dim", `${formatTokens(agent.tokens)} tok`),
-								);
+							const badge = tokenBadge(agent.tokens);
+							if (badge) parts.push(theme.fg("dim", badge));
+							// The model is the longest, least useful field: leave it last so
+							// truncation eats it instead of the duration and token count.
+							if (agent.model) parts.push(theme.fg("dim", agent.model));
 							const line = truncateToWidth(
 								`${selected ? "›" : " "} ${parts.join(" · ")}`,
 								inner,
@@ -388,7 +399,8 @@ export async function openSubagentViewer(
 						`← back · ↑↓/PgUp/PgDn scroll · ${wrap ? "w truncate" : "w wrap"} · f fullscreen · ${actions} · d drop · q/x close  ·  ${p.top + 1}-${p.top + p.height}/${display.length}`;
 					const positionOf = (footerCount: number) => {
 						const rows = tui.terminal?.rows ?? 24;
-						const reserved = 5 + footerCount; // top/bottom borders, header, two gaps, footer
+						// Borders, header, two gaps, footer; +1 when a notice row is appended.
+						const reserved = 5 + footerCount + (notice ? 1 : 0);
 						const budget = fullscreen
 							? rows -
 								FULLSCREEN_MARGINS.top -
@@ -525,6 +537,8 @@ export async function openSubagentViewer(
 				},
 				invalidate,
 				dispose: () => {
+					if (renderTimer) clearTimeout(renderTimer);
+					renderTimer = undefined;
 					for (const unsubscribe of unsubscribes) unsubscribe();
 					unsubscribes.length = 0;
 				},
@@ -568,6 +582,12 @@ function boxBorder(
 	);
 }
 
+/** Compact token count for rows and headers: `↕116k`, or nothing when unused. */
+function tokenBadge(tokens: number): string {
+	if (tokens <= 0) return "";
+	return `↕${tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens)}`;
+}
+
 function headerLine(subagent: Subagent, theme: Theme): string {
 	const color = STATUS_COLOR[subagent.status];
 	const parts = [
@@ -575,14 +595,15 @@ function headerLine(subagent: Subagent, theme: Theme): string {
 		theme.fg(color, subagent.status),
 		subagent.label,
 	];
-	if (subagent.model) parts.push(theme.fg("dim", subagent.model));
 	const duration =
 		subagent.status === "running"
 			? Date.now() - subagent.startedAt
 			: subagent.durationMs;
 	if (duration > 0) parts.push(theme.fg("dim", formatDuration(duration)));
-	if (subagent.tokens)
-		parts.push(theme.fg("dim", `${formatTokens(subagent.tokens)} tok`));
+	const badge = tokenBadge(subagent.tokens);
+	if (badge) parts.push(theme.fg("dim", badge));
+	// Model last, like the list rows, so it is the field truncation drops.
+	if (subagent.model) parts.push(theme.fg("dim", subagent.model));
 	return parts.join(theme.fg("dim", " · "));
 }
 

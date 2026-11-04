@@ -11,7 +11,6 @@ import {
 	openOverlay,
 	plain,
 	renderRows,
-	withTerminalSize,
 } from "./harness.ts";
 
 const WIDTH = 72;
@@ -60,10 +59,8 @@ test("list overlay: counts in the header, gaps around the body, footer last", as
 	assert.ok(isBlankRow(rows[2] ?? ""));
 	const body = bodyRows(rows);
 	assert.equal(body.length, 2);
-	assert.ok(
-		body[0]?.startsWith("› sa-7 · ● done · review parser · prov/model"),
-	);
-	assert.ok(body[0]?.includes("12.3k tok"));
+	assert.ok(body[0]?.startsWith("› sa-7 · ● done · review parser · "));
+	assert.ok(body[0]?.endsWith(" · ↕12k · prov/model"));
 	assert.ok(body[1]?.startsWith("  sa-8 · ◉ running · run tests"));
 	assert.equal(footerStart(rows), rows.length - 2);
 	assert.ok(isBlankRow(rows[rows.length - 3] ?? ""));
@@ -76,6 +73,24 @@ test("list overlay: a single agent reads in the singular", async () => {
 	]);
 	const rows = renderRows(overlay.component, WIDTH);
 	assert.equal(content(rows[1] ?? ""), " 1 subagent · 0 running");
+});
+
+test("list overlay: a long model name is truncated before the metrics", async () => {
+	const overlay = await openOverlay([
+		fakeSubagent({
+			id: "sa-1",
+			label: "inventory",
+			model: "provider/very-long-model-name-that-would-eat-the-row",
+			tokens: 88_200,
+		}),
+	]);
+	const row = bodyRows(renderRows(overlay.component, WIDTH))[0] ?? "";
+
+	// Duration and the compact token badge survive; the model takes the ellipsis.
+	assert.match(row, /\d+(\.\d+)?s · ↕88k · provider\/very-long/);
+	// The row is cut inside the model name, never before it.
+	assert.ok(row.includes("↕88k"));
+	assert.ok(!row.includes("would-eat-the-row"));
 });
 
 test("list overlay: scrolling keeps the selection inside the visible window", async () => {
@@ -109,8 +124,8 @@ test("detail overlay: header, gap, transcript tail, gap and footer", async () =>
 	const display = [...lines, "still going"];
 
 	const header = content(rows[1] ?? "");
-	assert.ok(header.startsWith(" ◉ sa-9 · running · long run · prov/model"));
-	assert.ok(header.includes("12.3k tok"));
+	assert.ok(header.startsWith(" ◉ sa-9 · running · long run · "));
+	assert.ok(header.endsWith(" · ↕12k · prov/model"));
 	assert.ok(isBlankRow(rows[2] ?? ""));
 
 	const body = bodyRows(rows);
@@ -195,8 +210,11 @@ test("detail overlay: 'a' aborts a running agent and nothing else", async () => 
 });
 
 test("fullscreen: a small terminal is refused and reports why in the body", async () => {
-	const overlay = await openOverlay([fakeSubagent({ id: "sa-1" })]);
-	withTerminalSize(80, 24, () => overlay.component.handleInput("f"));
+	const overlay = await openOverlay([fakeSubagent({ id: "sa-1" })], 0, {
+		rows: 24,
+		columns: 80,
+	});
+	overlay.component.handleInput("f");
 
 	const rows = renderRows(overlay.component, WIDTH);
 	const notice = rows
@@ -209,10 +227,11 @@ test("fullscreen: a small terminal is refused and reports why in the body", asyn
 test("fullscreen: a big terminal re-presents the overlay full width", async () => {
 	const overlay = await openOverlay([fakeSubagent({ id: "sa-1" })], 0, {
 		rows: 60,
+		columns: 200,
 	});
 	assert.equal(overlay.overlayOptions.length, 0);
 
-	withTerminalSize(200, 60, () => overlay.component.handleInput("f"));
+	overlay.component.handleInput("f");
 
 	assert.equal(overlay.overlayOptions.length, 1);
 	const options = overlay.overlayOptions[0] as {
