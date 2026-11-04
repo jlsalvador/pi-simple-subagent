@@ -4,8 +4,9 @@ KISS subagents for [Pi](https://pi.dev): **one subagent = one `pi --mode rpc` pr
 No frameworks, no global state, no layers: the child is driven by `RpcClient` (the official RPC
 client), and everything the UI shows comes from that channel.
 
-- **`subagent` tool**: the model delegates a self-contained task and gets the final answer back.
-  Several calls in one assistant message run in parallel.
+- **`subagent` tool**: the model delegates a self-contained task. The call returns as soon as the
+  child is running; the answer arrives later as a `subagent-notification` message. Several calls in
+  one assistant message run in parallel.
 - **`/subagents`**: pick a subagent to open an overlay with its live transcript, status, model,
   tokens and session path. Keys: `a` abort, `s` steer / follow-up, `d` drop (kill the process),
   `q` close, `↑↓`/`PgUp`/`PgDn`/`g`/`G` scroll.
@@ -47,7 +48,7 @@ bunx -p typescript@5 tsc -p tsconfig.json    # typecheck
 ## Model
 
 By default a subagent uses **the model selected in the current session** (it is passed explicitly
-as `--provider`/`--model` to the child instead of letting the child resolve its own default).
+as a single `--model provider/model` to the child instead of letting the child resolve its own default).
 
 Precedence:
 
@@ -65,7 +66,9 @@ export PI_SUBAGENT_MODEL=llama.cpp/unsloth/Qwen3.8-27B-GGUF:Q2_K_XL
 Every subagent writes its own session under `~/.pi/agent/subagent-sessions/` (override:
 `PI_SUBAGENT_SESSION_DIR`; the exact path is returned in the tool result and shown in the overlay).
 When a turn ends the process stays alive so it can still be inspected; it is closed on Pi shutdown,
-when the 20-subagent cap evicts it, or with `d` in `/subagents`.
+when the retention limit (`maxRetained`, 20 by default) evicts it, or with `d` in `/subagents`.
+`/reload` fires `session_shutdown`, so it stops every child and the list starts empty again: the
+extension keeps no state on disk.
 
 Consumed from RPC:
 
@@ -78,6 +81,42 @@ Consumed from RPC:
 | `get_state`                            | model and session file               |
 | `abort`, `steer`, `prompt`             | overlay `a` and `s` keys             |
 
+## Completion notifications
+
+A finished turn is delivered to this session like a background task: a custom message
+(`subagent-notification`) sent with `deliverAs: "steer"`, so it wakes the session instead of being
+polled. Per call, `notifyOnCompletion` (default `true`) and `triggerOnCompletion` (default `true`)
+control delivery:
+
+| `notifyOnCompletion` | `triggerOnCompletion` | Result                          |
+| -------------------- | --------------------- | ------------------------------- |
+| `true`               | `true`                | notification starts a new turn  |
+| `true`               | `false`               | notification is passive (shown) |
+| `false`              | —                     | nothing is delivered            |
+
+The body carries `id`, `label`, `status`, `duration-seconds`, `tokens`, `session-file`, the
+result and a guidance line; `details` mirrors the tool result. `/subagents` stays available for
+live inspection while the turn is still running.
+
+## Configuration
+
+Optional, following the Pi extension-config pattern:
+
+- global: `<agent dir>/extensions/pi-subagent.json`
+- project: `<cwd>/.pi/pi-subagent.json` (overrides the global keys)
+
+```json
+{
+	"sessionDir": "~/agent/subagent-sessions",
+	"maxRetained": 20,
+	"maxRunning": 8,
+	"timeoutSeconds": 1800
+}
+```
+
+Unknown keys and invalid values are hard errors. Environment variables override both files:
+`PI_SUBAGENT_SESSION_DIR`, `PI_SUBAGENT_MAX_RETAINED`, `PI_SUBAGENT_MAX_RUNNING`,
+`PI_SUBAGENT_TIMEOUT_SECONDS` (plus `PI_SUBAGENT_MODEL` and `PI_CLI_PATH` above).
 ## Deliberate limits
 
 - The child runs with its normal extensions (so built-in/custom providers like `llama.cpp` work and
@@ -87,7 +126,10 @@ Consumed from RPC:
   **auto-cancelled** and noted in the transcript, because nobody can answer them from here.
 - `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
   (override: `PI_CLI_PATH`).
-- One turn caps at 30 minutes; when it expires the turn is aborted and the process stays alive.
+- One turn waits 30 minutes by default (`timeoutSeconds`); when it expires the turn is aborted and
+  the process stays alive.
+- At most 8 subagents run at once (`maxRunning`); beyond that the tool refuses with an explicit
+  error instead of queueing.
 - `scratch/` holds manual smoke tests that **make real model calls** (nothing runs them
   automatically).
 

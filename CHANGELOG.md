@@ -2,15 +2,28 @@
 
 ## [0.1.2]
 
-- `/subagents` is now a multi-agent overlay: `←`/`→` switch between agents, `↑`/`↓` (and
-  `j`/`k`) scroll, `PgUp`/`PgDn` scroll by page, `g`/`G` jump to top/bottom.
+- `/subagents` is now a multi-agent overlay: `↑`/`↓` select an agent (and scroll in the
+  transcript), `→`/`Enter` open the detail, `←` go back, `j`/`k` scroll a line, `PgUp`/`PgDn`
+  scroll by page, `g`/`G` jump to top/bottom, `w` toggles wrap and `f` goes fullscreen.
 - Close with `q`, `x` or `esc`.
-- Overlay is anchored top-right at 60% width so it no longer covers the whole screen.
+- Overlay is anchored top-right at 96 columns (minimum 64) so it no longer covers the whole screen.
 - The empty overlay separates its message from the footer with a blank row, like the list and
   detail views.
 - `npm test`: a `node:test` suite that renders the overlay against a fake TUI (empty state,
   list counts, scrolling, detail view, actions, fullscreen gating) plus unit tests for the
   `textOf`, `oneLine`, `firstWords`, `formatTokens` and `formatDuration` helpers. No model calls.
+- List rows and the detail header put duration and a compact token badge (`↕116k`) before the
+  model, so a long model name is truncated instead of the metrics.
+- `pi-subagent.json` plus `PI_SUBAGENT_*` overrides configure `sessionDir`, `maxRetained`,
+  `maxRunning` and `timeoutSeconds`.
+- A child that dies mid-turn now fails the turn immediately instead of hanging until the timeout,
+  an abort's fallback timer no longer closes a follow-up turn, a rejected follow-up rolls the
+  status back, and the footer count refreshes when an agent settles outside a tool call.
+- At most `maxRunning` (8) subagents run at once; the transcript keeps the last 4 000 lines and the
+  overlay coalesces streaming redraws.
+- The `subagent` tool no longer waits for the turn: it returns once the child runs and delivers the
+  answer as a `subagent-notification` steering message (`notifyOnCompletion` /
+  `triggerOnCompletion`, default on), with a compact renderer and a per-turn timeout watchdog.
 
 ## [0.1.1]
 
