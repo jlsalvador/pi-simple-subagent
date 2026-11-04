@@ -5,7 +5,8 @@
 	"type": "module",
 	"scripts": {
 		"check": "biome check .",
-		"fix": "biome check --write ."
+		"fix": "biome check --write .",
+		"test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test \"tests/*.test.ts\""
 	},
 	"keywords": [
 		"pi-package",
@@ -29,6 +30,7 @@
 		"CHANGELOG.md"
 	],
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.4"
+		"@biomejs/biome": "^2.6.4",
+		"@types/node": "^26.6.6"
 	}
 }

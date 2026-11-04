@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+	bodyRows,
+	content,
+	fakeSubagent,
+	footerStart,
+	isBlankRow,
+	openHeadless,
+	openOverlay,
+	plain,
+	renderRows,
+	withTerminalSize,
+} from "./harness.ts";
+
+const WIDTH = 72;
+
+test("empty overlay: message, gap and footer, with no title row", async () => {
+	const { component } = await openOverlay([]);
+	const rows = renderRows(component, WIDTH);
+
+	// top border, message, gap, footer, bottom border.
+	assert.equal(rows.length, 5);
+	assert.match(rows[0] ?? "", /^╭─+╮$/);
+	assert.equal(content(rows[1] ?? ""), " No subagents in this session yet.");
+	assert.ok(isBlankRow(rows[2] ?? ""));
+	assert.equal(content(rows[3] ?? ""), " q/x close");
+	assert.match(rows[4] ?? "", /^╰─+╯$/);
+});
+
+test("empty overlay: every row spans the requested width", async () => {
+	const { component } = await openOverlay([]);
+	for (const width of [40, 60, 96, 120]) {
+		const rows = component.render(width).map(plain);
+		for (const row of rows) assert.equal(visibleWidth(row), width);
+	}
+});
+
+test("empty overlay: q resolves with close", async () => {
+	const overlay = await openOverlay([]);
+	overlay.component.handleInput("q");
+	assert.deepEqual(overlay.result, { action: "close", index: 0 });
+});
+
+test("list overlay: counts in the header, gaps around the body, footer last", async () => {
+	const overlay = await openOverlay([
+		fakeSubagent({
+			id: "sa-7",
+			label: "review parser",
+			status: "done",
+			model: "prov/model",
+			tokens: 12_345,
+		}),
+		fakeSubagent({ id: "sa-8", label: "run tests" }),
+	]);
+	const rows = renderRows(overlay.component, WIDTH);
+
+	assert.equal(content(rows[1] ?? ""), " 2 subagents · 1 running");
+	assert.ok(isBlankRow(rows[2] ?? ""));
+	const body = bodyRows(rows);
+	assert.equal(body.length, 2);
+	assert.ok(
+		body[0]?.startsWith("› sa-7 · ● done · review parser · prov/model"),
+	);
+	assert.ok(body[0]?.includes("12.3k tok"));
+	assert.ok(body[1]?.startsWith("  sa-8 · ◉ running · run tests"));
+	assert.equal(footerStart(rows), rows.length - 2);
+	assert.ok(isBlankRow(rows[rows.length - 3] ?? ""));
+	assert.ok(content(rows[rows.length - 2] ?? "").includes("↑/↓ select"));
+});
+
+test("list overlay: a single agent reads in the singular", async () => {
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-1", label: "one", status: "done" }),
+	]);
+	const rows = renderRows(overlay.component, WIDTH);
+	assert.equal(content(rows[1] ?? ""), " 1 subagent · 0 running");
+});
+
+test("list overlay: scrolling keeps the selection inside the visible window", async () => {
+	const agents = Array.from({ length: 20 }, (_, i) =>
+		fakeSubagent({ id: `sa-${i + 1}`, status: i === 0 ? "running" : "done" }),
+	);
+	const overlay = await openOverlay(agents);
+	for (let i = 0; i < 14; i++) overlay.component.handleInput("\u001b[B");
+
+	const body = bodyRows(renderRows(overlay.component, WIDTH));
+	assert.equal(body.length, 14);
+	assert.ok(body[0]?.includes("sa-2"));
+	assert.ok(body[13]?.startsWith("›"));
+	assert.ok(body[13]?.includes("sa-15"));
+});
+
+test("detail overlay: header, gap, transcript tail, gap and footer", async () => {
+	const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
+	const overlay = await openOverlay([
+		fakeSubagent({
+			id: "sa-9",
+			label: "long run",
+			model: "prov/model",
+			tokens: 12_345,
+			lines,
+			partial: "still going",
+		}),
+	]);
+	overlay.component.handleInput("\r");
+	const rows = renderRows(overlay.component, WIDTH);
+	const display = [...lines, "still going"];
+
+	const header = content(rows[1] ?? "");
+	assert.ok(header.startsWith(" ◉ sa-9 · running · long run · prov/model"));
+	assert.ok(header.includes("12.3k tok"));
+	assert.ok(isBlankRow(rows[2] ?? ""));
+
+	const body = bodyRows(rows);
+	assert.ok(body.length > 0);
+	assert.deepEqual(
+		body,
+		display.slice(-body.length).map((line) => ` ${line}`),
+	);
+	assert.ok(isBlankRow(rows[footerStart(rows) - 1] ?? ""));
+
+	const footer = rows.slice(footerStart(rows), -1).map(content).join(" ");
+	assert.ok(footer.startsWith(" ← back"));
+	assert.ok(footer.includes(`-${display.length}/${display.length}`));
+});
+
+test("detail overlay: g jumps to the top and G back to the bottom", async () => {
+	const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-9", label: "long run", lines }),
+	]);
+	overlay.component.handleInput("\r");
+
+	overlay.component.handleInput("g");
+	const atTop = bodyRows(renderRows(overlay.component, WIDTH));
+	assert.equal(atTop[0], " line 1");
+	assert.deepEqual(
+		atTop,
+		lines.slice(0, atTop.length).map((line) => ` ${line}`),
+	);
+
+	overlay.component.handleInput("G");
+	const atBottom = bodyRows(renderRows(overlay.component, WIDTH));
+	assert.equal(atBottom.at(-1), " line 50");
+});
+
+test("detail overlay: q closes, s sends, d drops and ← returns to the list", async () => {
+	const single = [fakeSubagent({ id: "sa-1", label: "one" })];
+
+	const closed = await openOverlay(single);
+	closed.component.handleInput("\r");
+	closed.component.handleInput("q");
+	assert.deepEqual(closed.result, { action: "close", index: 0 });
+
+	const sent = await openOverlay(single);
+	sent.component.handleInput("\r");
+	sent.component.handleInput("s");
+	assert.deepEqual(sent.result, { action: "send", index: 0 });
+
+	const dropped = await openOverlay(single);
+	dropped.component.handleInput("\r");
+	dropped.component.handleInput("d");
+	assert.deepEqual(dropped.result, { action: "drop", index: 0 });
+
+	const back = await openOverlay(single);
+	back.component.handleInput("\r");
+	back.component.handleInput("\u001b[D");
+	assert.equal(
+		content(renderRows(back.component, WIDTH)[1] ?? ""),
+		" 1 subagent · 1 running",
+	);
+});
+
+test("detail overlay: 'a' aborts a running agent and nothing else", async () => {
+	let aborts = 0;
+	const onAbort = () => {
+		aborts += 1;
+	};
+
+	const running = await openOverlay([fakeSubagent({ id: "sa-1", onAbort })]);
+	running.component.handleInput("\r");
+	running.component.handleInput("a");
+	await Promise.resolve();
+	assert.equal(aborts, 1);
+
+	const done = await openOverlay([
+		fakeSubagent({ id: "sa-2", status: "done", onAbort }),
+	]);
+	done.component.handleInput("\r");
+	done.component.handleInput("a");
+	await Promise.resolve();
+	assert.equal(aborts, 1);
+});
+
+test("fullscreen: a small terminal is refused and reports why in the body", async () => {
+	const overlay = await openOverlay([fakeSubagent({ id: "sa-1" })]);
+	withTerminalSize(80, 24, () => overlay.component.handleInput("f"));
+
+	const rows = renderRows(overlay.component, WIDTH);
+	const notice = rows
+		.map(content)
+		.find((row) => row.includes("Terminal too small for fullscreen"));
+	assert.ok(notice);
+	assert.ok(notice.includes("102x41"));
+});
+
+test("fullscreen: a big terminal re-presents the overlay full width", async () => {
+	const overlay = await openOverlay([fakeSubagent({ id: "sa-1" })], 0, {
+		rows: 60,
+	});
+	assert.equal(overlay.overlayOptions.length, 0);
+
+	withTerminalSize(200, 60, () => overlay.component.handleInput("f"));
+
+	assert.equal(overlay.overlayOptions.length, 1);
+	const options = overlay.overlayOptions[0] as {
+		width?: unknown;
+		anchor?: unknown;
+	};
+	assert.equal(options.width, "100%");
+	assert.equal(options.anchor, "top-left");
+});
+
+test("headless: no subagents notifies and closes", async () => {
+	const { result, notices } = await openHeadless([]);
+	assert.deepEqual(result, { action: "close", index: 0 });
+	assert.deepEqual(notices, [
+		{ message: "No subagents in this session yet.", level: "info" },
+	]);
+});
+
+test("headless: the transcript is notified as plain text", async () => {
+	const agent = fakeSubagent({
+		id: "sa-3",
+		label: "check docs",
+		status: "done",
+		model: "prov/model",
+		lines: ["first line", "second line"],
+	});
+	const { result, notices } = await openHeadless([agent], 0, "json");
+
+	assert.deepEqual(result, { action: "close", index: 0 });
+	assert.equal(notices.length, 1);
+	const message = notices[0]?.message ?? "";
+	assert.ok(message.startsWith("sa-3 done · check docs · prov/model"));
+	assert.ok(message.includes("first line"));
+	assert.ok(message.includes("second line"));
+	assert.equal(notices[0]?.level, "info");
+});

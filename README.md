@@ -40,6 +40,7 @@ ln -sfn "$G/typebox" node_modules/typebox
 ln -sfn "$G/@types" node_modules/@types
 
 node scripts/check-load.mjs                  # extension loads + /subagents registered (no model call)
+npm test                                      # overlay rendering + helper tests (node:test, no model call)
 bunx -p typescript@5 tsc -p tsconfig.json    # typecheck
 ```
 
