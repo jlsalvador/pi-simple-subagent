@@ -77,6 +77,7 @@ async function openEmptySubagentViewer(
 					return [
 						boxBorder(width, theme, "top"),
 						message,
+						boxLine("", contentWidth, theme),
 						footer,
 						boxBorder(width, theme, "bottom"),
 					];
