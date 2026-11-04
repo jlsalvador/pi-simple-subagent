@@ -6,6 +6,12 @@
   `j`/`k`) scroll, `PgUp`/`PgDn` scroll by page, `g`/`G` jump to top/bottom.
 - Close with `q`, `x` or `esc`.
 - Overlay is anchored top-right at 60% width so it no longer covers the whole screen.
+- The empty overlay separates its message from the footer with a blank row, like the list and
+  detail views.
+- `npm test`: a `node:test` suite that renders the overlay against a fake TUI (empty state,
+  list counts, scrolling, detail view, actions, fullscreen gating) plus unit tests for the
+  `textOf`, `oneLine`, `firstWords`, `formatTokens` and `formatDuration` helpers. No model calls.
+
 ## [0.1.1]
 
 - `/subagents` overlay now draws a rounded box border around the transcript.
