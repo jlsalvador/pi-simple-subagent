@@ -20,8 +20,8 @@ import {
 	type JsonAgentSessionEvent,
 	RpcClient,
 } from "@earendil-works/pi-coding-agent";
-/** Hard cap for a single turn of a subagent (tool waits this long). */
-export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+/** Default per-turn watchdog: a turn that runs longer is aborted. */
+export const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
 /** Keep at most this many subagents alive for inspection. */
 export const MAX_SUBAGENTS = 20;
 /** Default admission cap: how many subagents may run at once (config can raise it). */
@@ -129,7 +129,6 @@ export class Subagent {
 	private client: SubagentClient | null = null;
 	private unsubscribe: () => void = () => {};
 	private readonly listeners = new Set<() => void>();
-	private readonly waiters: Array<() => void> = [];
 	/** Turn counter: an abort's fallback timer must not close a later turn. */
 	private turn = 0;
 	/** Set by dispose(), so the child's exit is expected and not reported as a failure. */
@@ -188,22 +187,6 @@ export class Subagent {
 		if (disposition === "handled") this.settle("done");
 		else this.armTurnTimeout();
 		this.changed();
-	}
-
-	/** Resolve when the current turn settles, aborting the subagent on timeout. */
-	async wait(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<"settled" | "timeout"> {
-		if (this.status !== "running") return "settled";
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const settled = new Promise<"settled">((done) =>
-			this.waiters.push(() => done("settled")),
-		);
-		const timeout = new Promise<"timeout">((done) => {
-			timer = setTimeout(() => done("timeout"), timeoutMs);
-		});
-		const outcome = await Promise.race([settled, timeout]);
-		if (timer) clearTimeout(timer);
-		if (outcome === "timeout") await this.abort();
-		return outcome;
 	}
 
 	/** Abort the running turn. The process stays alive so it can still be inspected. */
@@ -367,7 +350,6 @@ export class Subagent {
 		this.record(
 			`■ ${status} in ${(this.durationMs / 1000).toFixed(1)}s${this.tokens ? ` · ${formatTokens(this.tokens)} tok` : ""}`,
 		);
-		for (const waiter of this.waiters.splice(0)) waiter();
 		this.changed();
 	}
 

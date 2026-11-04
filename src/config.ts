@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
-	DEFAULT_TIMEOUT_MS,
+	DEFAULT_TURN_TIMEOUT_MS,
 	MAX_RUNNING_SUBAGENTS,
 	MAX_SUBAGENTS,
 } from "./subagent.ts";
@@ -25,7 +25,7 @@ export interface PiSubagentConfig {
 	readonly maxRetained: number;
 	/** Admission cap for concurrent subagents. */
 	readonly maxRunning: number;
-	/** Per-turn wait before the caller aborts; the tool reports the timeout. */
+	/** Per-turn watchdog: a turn still running after this is aborted. */
 	readonly timeoutSeconds: number;
 }
 
@@ -173,7 +173,7 @@ export function resolveSubagentConfig(
 		timeoutSeconds: positiveIntEnv(
 			env,
 			"PI_SUBAGENT_TIMEOUT_SECONDS",
-			fromFiles.timeoutSeconds ?? Math.round(DEFAULT_TIMEOUT_MS / 1000),
+			fromFiles.timeoutSeconds ?? Math.round(DEFAULT_TURN_TIMEOUT_MS / 1000),
 		),
 	});
 }

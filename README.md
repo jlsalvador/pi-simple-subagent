@@ -126,8 +126,8 @@ Unknown keys and invalid values are hard errors. Environment variables override 
   **auto-cancelled** and noted in the transcript, because nobody can answer them from here.
 - `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
   (override: `PI_CLI_PATH`).
-- One turn waits 30 minutes by default (`timeoutSeconds`); when it expires the turn is aborted and
-  the process stays alive.
+- A turn is aborted after 30 minutes by default (`timeoutSeconds`) and noted in the transcript; the
+  process stays alive for inspection.
 - At most 8 subagents run at once (`maxRunning`); beyond that the tool refuses with an explicit
   error instead of queueing.
 - `scratch/` holds manual smoke tests that **make real model calls** (nothing runs them
