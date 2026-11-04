@@ -9,19 +9,30 @@ import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
+	ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import type { KeyId } from "@earendil-works/pi-tui";
+import { type KeyId, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { type PiSubagentConfig, resolveSubagentConfig } from "./config.ts";
 import {
-	DEFAULT_TIMEOUT_MS,
 	formatDuration,
-	MAX_SUBAGENTS,
 	oneLine,
 	Subagent,
+	type SubagentDeps,
+	type SubagentStatus,
 } from "./subagent.ts";
 import { openSubagentViewer } from "./viewer.ts";
 
 const STATUS_KEY = "subagents";
+/** Custom message type for the completion notification (rendered by this extension). */
+const NOTIFICATION_TYPE = "subagent-notification";
+
+function escapeXml(value: string): string {
+	return value
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;");
+}
 
 const parameters = Type.Object({
 	prompt: Type.String({
@@ -46,9 +57,23 @@ const parameters = Type.Object({
 				"Model override as provider/model (default: the model selected in this session)",
 		}),
 	),
+	notifyOnCompletion: Type.Optional(
+		Type.Boolean({
+			description: "Notify this session when the turn finishes (default: true)",
+		}),
+	),
+	triggerOnCompletion: Type.Optional(
+		Type.Boolean({
+			description:
+				"That notification starts a new turn here (default: true); false keeps it passive",
+		}),
+	),
 });
 
-export default function subagentExtension(pi: ExtensionAPI) {
+export default function subagentExtension(
+	pi: ExtensionAPI,
+	deps: SubagentDeps = {},
+) {
 	// Inside a subagent (spawned by this extension): turn the whole extension off — no
 	// subagent-of-subagent recursion and no /subagents command in the child.
 	if (process.env.PI_SUBAGENT_CHILD) return;
@@ -57,23 +82,114 @@ export default function subagentExtension(pi: ExtensionAPI) {
 	const running = () =>
 		subagents.filter((subagent) => subagent.status === "running").length;
 
-	const status = (ctx: ExtensionContext) => {
+	// Resolved once per cwd and reused: two small config reads per session, not per event.
+	let config: { cwd: string; value: PiSubagentConfig } | undefined;
+	const settings = (ctx: ExtensionContext): PiSubagentConfig => {
+		if (config?.cwd !== ctx.cwd) {
+			config = { cwd: ctx.cwd, value: resolveSubagentConfig(ctx.cwd) };
+		}
+		return config.value;
+	};
+
+	// Footer status: skip redundant updates, since agents notify on every streamed event.
+	let statusCtx: ExtensionContext | undefined;
+	let lastRunning = -1;
+	const status = (ctx?: ExtensionContext) => {
+		if (ctx) statusCtx = ctx;
+		if (!statusCtx) return;
 		const count = running();
-		ctx.ui.setStatus(
+		if (count === lastRunning) return;
+		lastRunning = count;
+		statusCtx.ui.setStatus(
 			STATUS_KEY,
 			count ? `◉ ${count} subagent${count === 1 ? "" : "s"}` : undefined,
 		);
 	};
 
+	/**
+	 * Completion notification, bg-tasks style: the tool no longer waits for the turn,
+	 * so a terminal state is delivered as a steering message that can wake this session.
+	 */
+	const notifyCompletion = (subagent: Subagent) => {
+		if (!subagent.notifyOnCompletion) return;
+		const status = subagent.status;
+		const body = [
+			"<subagent-notification>",
+			`  <id>${subagent.id}</id>`,
+			`  <label>${escapeXml(subagent.label)}</label>`,
+			`  <status>${status}</status>`,
+			subagent.error ? `  <error>${escapeXml(subagent.error)}</error>` : "",
+			`  <duration-seconds>${(subagent.durationMs / 1000).toFixed(1)}</duration-seconds>`,
+			subagent.tokens ? `  <tokens>${subagent.tokens}</tokens>` : "",
+			subagent.sessionFile
+				? `  <session-file>${escapeXml(subagent.sessionFile)}</session-file>`
+				: "",
+			`  <result>${escapeXml(
+				oneLine(subagent.result, 4_000) || "(no output)",
+			)}</result>`,
+			`  <guidance>${escapeXml(
+				"The turn is over and this result is final. Do not call the subagent tool or /subagents to re-check.",
+			)}</guidance>`,
+			"</subagent-notification>",
+		]
+			.filter(Boolean)
+			.join("\n");
+		try {
+			pi.sendMessage(
+				{
+					customType: NOTIFICATION_TYPE,
+					content: body,
+					display: true,
+					details: detailsOf(subagent),
+				},
+				{ deliverAs: "steer", triggerTurn: subagent.triggerOnCompletion },
+			);
+		} catch (error) {
+			statusCtx?.ui.notify(
+				`Could not deliver the subagent notification: ${error instanceof Error ? error.message : String(error)}`,
+				"error",
+			);
+		}
+	};
+
+	/** Stop refreshing the footer for a subagent that leaves the list. */
+	const subscriptions = new Map<Subagent, () => void>();
+	/** Last observed status per subagent, to notify only on running → terminal. */
+	const lastStatus = new Map<Subagent, SubagentStatus>();
+	const watch = (subagent: Subagent) => {
+		lastStatus.set(subagent, subagent.status);
+		subscriptions.set(
+			subagent,
+			subagent.subscribe(() => {
+				const previous = lastStatus.get(subagent);
+				const current = subagent.status;
+				lastStatus.set(subagent, current);
+				if (previous === "running" && current !== "running")
+					notifyCompletion(subagent);
+				status();
+			}),
+		);
+	};
+	const unwatch = (subagent: Subagent) => {
+		subscriptions.get(subagent)?.();
+		subscriptions.delete(subagent);
+		lastStatus.delete(subagent);
+	};
+
 	const keep = (ctx: ExtensionContext, subagent: Subagent) => {
 		subagents.push(subagent);
-		if (subagents.length <= MAX_SUBAGENTS) return;
+		watch(subagent);
+		const maxRetained = settings(ctx).maxRetained;
+		if (subagents.length <= maxRetained) {
+			status(ctx);
+			return;
+		}
 		const idle = subagents.findIndex(
 			(entry) => entry.status !== "running" && entry !== subagent,
 		);
 		if (idle >= 0) {
 			const [evicted] = subagents.splice(idle, 1);
-			void evicted.dispose();
+			if (evicted) void evicted.dispose();
 		}
 		status(ctx);
 	};
@@ -81,6 +197,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 	const drop = async (subagent: Subagent) => {
 		const index = subagents.indexOf(subagent);
 		if (index >= 0) subagents.splice(index, 1);
+		unwatch(subagent);
 		await subagent.dispose();
 	};
 
@@ -90,26 +207,47 @@ export default function subagentExtension(pi: ExtensionAPI) {
 		name: "subagent",
 		label: "Subagent",
 		description:
-			"Delegate a self-contained task to a fresh Pi subagent running as an RPC child process. The subagent works in its own session with the standard tools and returns its final answer. Use it for independent work that would otherwise flood this context (broad searches, multi-file edits, reviews). Several calls in one message run in parallel.",
+			"Delegate a self-contained task to a fresh Pi subagent running as an RPC child process. The subagent works in its own session with the standard tools. The call returns as soon as the child is running; the final answer arrives later as a subagent-notification message. Use it for independent work that would otherwise flood this context (broad searches, multi-file edits, reviews). Several calls in one message run in parallel.",
 		promptSnippet:
-			"Delegate a self-contained task to a fresh Pi subagent and get its final answer",
+			"Delegate a self-contained task to a fresh Pi subagent; the answer arrives as a notification",
 		promptGuidelines: [
 			"Use the subagent tool for independent, well-scoped work: give it the full context it needs, since it cannot see this conversation.",
 			"Do not use the subagent tool for tiny tasks you can do in one or two tool calls yourself.",
 			"Launch several subagents in one message only when their tasks are independent.",
+			"A started subagent reports back with a subagent-notification message; do not poll it with the tool or /subagents.",
 		],
 		parameters,
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const subagent = new Subagent({
-				prompt: params.prompt,
-				label: params.label,
-				cwd: params.cwd,
-				// Default: the model selected in this session (PI_SUBAGENT_MODEL overrides it for cost control).
-				model:
-					params.model ??
-					process.env.PI_SUBAGENT_MODEL ??
-					(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
-			});
+			const cfg = settings(ctx);
+			const runningNow = running();
+			if (runningNow >= cfg.maxRunning) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: `Too many running subagents (${runningNow}/${cfg.maxRunning}). Wait for one to finish, or raise maxRunning in pi-subagent.json.`,
+						},
+					],
+					details: { running: runningNow, maxRunning: cfg.maxRunning },
+				};
+			}
+			const subagent = new Subagent(
+				{
+					prompt: params.prompt,
+					label: params.label,
+					cwd: params.cwd,
+					// Default: the model selected in this session (PI_SUBAGENT_MODEL overrides it for cost control).
+					model:
+						params.model ??
+						process.env.PI_SUBAGENT_MODEL ??
+						(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+					sessionDir: cfg.sessionDir,
+					notifyOnCompletion: params.notifyOnCompletion,
+					triggerOnCompletion: params.triggerOnCompletion,
+				},
+				{ ...deps, turnTimeoutMs: cfg.timeoutSeconds * 1000 },
+			);
 			keep(ctx, subagent);
 			status(ctx);
 			onUpdate?.({
@@ -123,45 +261,6 @@ export default function subagentExtension(pi: ExtensionAPI) {
 			signal?.addEventListener("abort", abort);
 			try {
 				await subagent.start();
-				const outcome = await subagent.wait(DEFAULT_TIMEOUT_MS);
-				const details = detailsOf(subagent);
-
-				if (subagent.status === "error") {
-					return {
-						isError: true,
-						content: [
-							{
-								type: "text",
-								text: `Subagent ${subagent.id} failed: ${subagent.error}`,
-							},
-						],
-						details,
-					};
-				}
-				if (subagent.status === "aborted") {
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Subagent ${subagent.id} was aborted after ${formatDuration(subagent.durationMs)}.`,
-							},
-						],
-						details,
-					};
-				}
-				const notes =
-					outcome === "timeout"
-						? `\n\n(it did not settle within ${formatDuration(DEFAULT_TIMEOUT_MS)} and was aborted)`
-						: "";
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Subagent ${subagent.id} finished in ${formatDuration(subagent.durationMs)}.\n\n${subagent.result || "(no output)"}${notes}\n\nInspect it with /subagents (session: ${subagent.sessionFile ?? "n/a"}).`,
-						},
-					],
-					details,
-				};
 			} catch (error) {
 				subagent.fail(error);
 				return {
@@ -178,6 +277,16 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				signal?.removeEventListener("abort", abort);
 				status(ctx);
 			}
+
+			return {
+				content: [
+					{
+						type: "text",
+						text: `${subagent.id} started: ${subagent.label}. A notification will arrive when it finishes; do not poll it.`,
+					},
+				],
+				details: detailsOf(subagent),
+			};
 		},
 	});
 
@@ -185,6 +294,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
 	const openSubagentsViewer = async (ctx: ExtensionContext) => {
 		let index = 0;
+		status(ctx);
 		while (true) {
 			const { action, index: ended } = await openSubagentViewer(
 				ctx,
@@ -237,16 +347,48 @@ export default function subagentExtension(pi: ExtensionAPI) {
 		handler: (ctx) => void openSubagentsViewer(ctx),
 	});
 
+	pi.registerMessageRenderer<ReturnType<typeof detailsOf>>(
+		NOTIFICATION_TYPE,
+		(message, _options, theme) => {
+			const details = message.details;
+			const status = details?.status ?? "done";
+			const color: ThemeColor =
+				status === "done"
+					? "success"
+					: status === "aborted"
+						? "warning"
+						: status === "error"
+							? "error"
+							: "accent";
+			const label = details?.label ?? "subagent";
+			const id = details?.id ?? "subagent";
+			const meta = [
+				details?.durationMs ? formatDuration(details.durationMs) : "",
+				details?.tokens ? `↕${Math.round(details.tokens / 1000)}k` : "",
+			]
+				.filter(Boolean)
+				.join(" · ");
+			return new Text(
+				`${theme.fg(color, `[subagent ${status}]`)} ${theme.fg("accent", label)} ${theme.fg("dim", `(${id})`)}${meta ? ` ${theme.fg("dim", meta)}` : ""}`,
+				0,
+				0,
+			);
+		},
+	);
+
 	// --- lifecycle ------------------------------------------------------------
 
 	pi.on("session_shutdown", async () => {
 		const all = subagents.splice(0);
+		subscriptions.clear();
 		await Promise.all(all.map((subagent) => subagent.dispose()));
 	});
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
 		const stale = subagents.splice(0);
+		subscriptions.clear();
 		await Promise.all(stale.map((subagent) => subagent.dispose()));
+		status(ctx);
 	});
 }
 

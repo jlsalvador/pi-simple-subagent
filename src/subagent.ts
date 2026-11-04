@@ -24,6 +24,12 @@ import {
 export const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 /** Keep at most this many subagents alive for inspection. */
 export const MAX_SUBAGENTS = 20;
+/** Default admission cap: how many subagents may run at once (config can raise it). */
+export const MAX_RUNNING_SUBAGENTS = 8;
+/** Transcript lines kept per subagent; the oldest are dropped past this. */
+export const MAX_TRANSCRIPT_LINES = 4_000;
+/** How long to wait for `agent_settled` after an abort before forcing the status. */
+export const ABORT_FALLBACK_MS = 5_000;
 
 export type SubagentStatus = "running" | "done" | "aborted" | "error";
 
@@ -45,6 +51,56 @@ export interface SpawnOptions {
 	model?: string;
 	/** Override the session directory (default: <agent dir>/subagent-sessions). */
 	sessionDir?: string;
+	/** Deliver a notification to the parent when the turn settles (default: true). */
+	notifyOnCompletion?: boolean;
+	/** That notification should start a parent turn (default: true). */
+	triggerOnCompletion?: boolean;
+}
+
+/** The slice of `RpcClient` this class drives, narrow enough to fake in tests. */
+export interface SubagentClient {
+	onEvent(listener: (event: JsonAgentSessionEvent) => void): () => void;
+	start(): Promise<void>;
+	stop(): Promise<void>;
+	prompt(text: string): Promise<unknown>;
+	steer(text: string): Promise<unknown>;
+	abort(): Promise<unknown>;
+	getState(): Promise<{
+		sessionFile?: string;
+		model?: { provider: string; id: string };
+	}>;
+	getStderr(): string;
+	process?: {
+		once(
+			event: "exit",
+			listener: (code: number | null, signal: string | null) => void,
+		): unknown;
+	};
+}
+
+/** Client factory and timing overrides; tests inject them, the extension does not. */
+export interface SubagentDeps {
+	createClient?: (options: {
+		cliPath: string;
+		cwd?: string;
+		args: string[];
+		env: Record<string, string>;
+	}) => SubagentClient;
+	/** Override for ABORT_FALLBACK_MS. */
+	abortFallbackMs?: number;
+	/** Override for MAX_TRANSCRIPT_LINES. */
+	maxTranscriptLines?: number;
+	/** Per-turn watchdog: abort a turn that runs longer than this (0 disables it). */
+	turnTimeoutMs?: number;
+}
+
+function defaultClient(options: {
+	cliPath: string;
+	cwd?: string;
+	args: string[];
+	env: Record<string, string>;
+}): SubagentClient {
+	return new RpcClient(options) as unknown as SubagentClient;
 }
 
 let nextId = 1;
@@ -63,20 +119,33 @@ export class Subagent {
 	tokens = 0;
 	sessionFile?: string;
 	durationMs = 0;
+	readonly notifyOnCompletion: boolean;
+	readonly triggerOnCompletion: boolean;
 
 	/** Finished transcript lines plus the line currently streaming. */
 	readonly lines: string[] = [];
 	partial = "";
 
-	private client: RpcClient | null = null;
+	private client: SubagentClient | null = null;
 	private unsubscribe: () => void = () => {};
 	private readonly listeners = new Set<() => void>();
 	private readonly waiters: Array<() => void> = [];
+	/** Turn counter: an abort's fallback timer must not close a later turn. */
+	private turn = 0;
+	/** Set by dispose(), so the child's exit is expected and not reported as a failure. */
+	private stopping = false;
+	/** Per-turn watchdog: aborts a turn that runs past `turnTimeoutMs`. */
+	private turnTimer: NodeJS.Timeout | undefined;
 
-	constructor(private readonly options: SpawnOptions) {
+	constructor(
+		private readonly options: SpawnOptions,
+		private readonly deps: SubagentDeps = {},
+	) {
 		const label = options.label?.trim();
 		this.label = label ? oneLine(label, 60) : firstWords(options.prompt);
 		this.prompt = options.prompt;
+		this.notifyOnCompletion = options.notifyOnCompletion ?? true;
+		this.triggerOnCompletion = options.triggerOnCompletion ?? true;
 	}
 
 	async start(): Promise<void> {
@@ -89,7 +158,8 @@ export class Subagent {
 		];
 		if (modelRef) args.push("--model", modelRef);
 
-		const client = new RpcClient({
+		const createClient = this.deps.createClient ?? defaultClient;
+		const client = createClient({
 			cliPath: resolveCliPath(),
 			cwd: this.options.cwd,
 			args,
@@ -100,6 +170,11 @@ export class Subagent {
 		this.client = client;
 		this.unsubscribe = client.onEvent((event) => this.handleEvent(event));
 		await client.start();
+		// A child that dies mid-turn never sends agent_settled: fail instead of hanging
+		// until the caller's timeout.
+		client.process?.once("exit", (code, signal) =>
+			this.handleChildExit(code, signal),
+		);
 
 		const state = await client.getState().catch(() => undefined);
 		if (state) {
@@ -111,6 +186,7 @@ export class Subagent {
 		const disposition = await client.prompt(this.prompt);
 		// An extension consumed the prompt: no run started, nothing to wait for.
 		if (disposition === "handled") this.settle("done");
+		else this.armTurnTimeout();
 		this.changed();
 	}
 
@@ -133,27 +209,58 @@ export class Subagent {
 	/** Abort the running turn. The process stays alive so it can still be inspected. */
 	async abort(): Promise<void> {
 		if (this.status !== "running" || !this.client) return;
+		const turn = this.turn;
 		this.push("(abort requested)");
 		await this.client.abort().catch(() => undefined);
-		// If the RPC channel never reports agent_settled, settle anyway.
-		setTimeout(() => this.settle("aborted"), 5_000).unref?.();
+		// If the RPC channel never reports agent_settled, settle anyway — unless a
+		// follow-up turn started in the meantime, which this timer must not close.
+		const delay = this.deps.abortFallbackMs ?? ABORT_FALLBACK_MS;
+		setTimeout(() => {
+			if (this.turn !== turn) return;
+			this.settle("aborted");
+		}, delay).unref?.();
 	}
 
 	/** Steer the running turn, or start a follow-up turn when idle. */
 	async send(text: string): Promise<void> {
-		if (!this.client) throw new Error("subagent is not running");
+		const client = this.client;
+		if (!client) throw new Error("subagent is not running");
 		this.push(`❯ ${oneLine(text, 500)}`);
 		if (this.status === "running") {
-			await this.client.steer(text);
-		} else {
-			this.status = "running";
-			this.error = undefined;
-			await this.client.prompt(text);
+			try {
+				await client.steer(text);
+			} finally {
+				this.changed();
+			}
+			return;
 		}
-		this.changed();
+
+		const before = { status: this.status, error: this.error };
+		this.turn += 1;
+		this.status = "running";
+		this.error = undefined;
+		try {
+			const disposition = await client.prompt(text);
+			// An extension consumed the prompt: no turn started, nothing to wait for.
+			if (disposition === "handled") this.settle("done");
+			else this.armTurnTimeout();
+		} catch (error) {
+			// Do not leave a phantom running turn behind when the prompt was rejected.
+			this.status = before.status;
+			this.error = before.error;
+			this.push(
+				`✗ ${oneLine(error instanceof Error ? error.message : String(error), 200)}`,
+			);
+			throw error;
+		} finally {
+			this.changed();
+		}
 	}
 
 	async dispose(): Promise<void> {
+		// An expected stop, so the exit listener stays quiet.
+		this.clearTurnTimeout();
+		this.stopping = true;
 		this.unsubscribe();
 		this.unsubscribe = () => {};
 		const client = this.client;
@@ -179,35 +286,37 @@ export class Subagent {
 			case "message_update": {
 				const update = event.assistantMessageEvent;
 				if (update.type === "text_delta") this.partial += update.delta;
-				if (event.usage?.totalTokens)
-					this.tokens = Math.max(this.tokens, event.usage.totalTokens);
 				break;
 			}
 			case "message_end":
 				if (event.message.role === "assistant") {
 					const text = textOf(event.message);
 					if (text.trim()) this.result = text;
+					// Usage is per message, so the turn total is the sum of its messages.
+					const usage = (event.message as { usage?: { totalTokens?: number } })
+						.usage;
+					if (usage?.totalTokens) this.tokens += usage.totalTokens;
 					this.flush();
 				}
 				break;
 			case "tool_execution_start":
 				this.flush();
-				this.lines.push(
+				this.record(
 					`⏺ ${event.toolName} ${oneLine(previewArgs(event.args), 100)}`.trimEnd(),
 				);
 				break;
 			case "tool_execution_end":
-				this.lines.push(
+				this.record(
 					`${event.isError ? "✗" : "✓"} ${event.toolName}${event.durationMs ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : ""}`,
 				);
 				break;
 			case "auto_retry_start":
-				this.lines.push(
+				this.record(
 					`↻ retry ${event.attempt}/${event.maxAttempts}: ${oneLine(event.errorMessage, 120)}`,
 				);
 				break;
 			case "compaction_start":
-				this.lines.push("… compacting context");
+				this.record("… compacting context");
 				break;
 			case "agent_settled":
 				this.settle(event.aborted ? "aborted" : "done");
@@ -251,10 +360,11 @@ export class Subagent {
 	}
 	private settle(status: Exclude<SubagentStatus, "running">): void {
 		if (this.status !== "running") return;
+		this.clearTurnTimeout();
 		this.flush();
 		this.status = status;
 		this.durationMs = Date.now() - this.startedAt;
-		this.lines.push(
+		this.record(
 			`■ ${status} in ${(this.durationMs / 1000).toFixed(1)}s${this.tokens ? ` · ${formatTokens(this.tokens)} tok` : ""}`,
 		);
 		for (const waiter of this.waiters.splice(0)) waiter();
@@ -267,20 +377,52 @@ export class Subagent {
 		this.error = message;
 		const stderr = this.client?.getStderr().trim();
 		if (stderr)
-			this.lines.push(
-				`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`,
-			);
+			this.record(`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`);
 		this.settle("error");
 	}
 
 	push(line: string): void {
-		this.lines.push(line);
+		this.record(line);
 		this.changed();
+	}
+
+	/** Append a transcript line, dropping the oldest ones past the cap. */
+	private record(line: string): void {
+		this.lines.push(line);
+		const max = this.deps.maxTranscriptLines ?? MAX_TRANSCRIPT_LINES;
+		const overflow = this.lines.length - max;
+		if (overflow > 0) this.lines.splice(0, overflow);
+	}
+
+	/** The child died while a turn was running: fail now instead of waiting for a timeout. */
+	private handleChildExit(code: number | null, signal: string | null): void {
+		if (this.stopping || this.status !== "running") return;
+		const reason = `child exited (code=${code ?? "?"}${signal ? `, signal=${signal}` : ""})`;
+		this.fail(new Error(reason));
+	}
+
+	/** Arm the per-turn watchdog; a turn that overruns is aborted and noted. */
+	private armTurnTimeout(): void {
+		this.clearTurnTimeout();
+		const ms = this.deps.turnTimeoutMs;
+		if (!ms || ms <= 0) return;
+		this.turnTimer = setTimeout(() => {
+			this.turnTimer = undefined;
+			if (this.status !== "running") return;
+			this.push(`(timed out after ${formatDuration(ms)})`);
+			void this.abort();
+		}, ms);
+		this.turnTimer.unref?.();
+	}
+
+	private clearTurnTimeout(): void {
+		if (this.turnTimer) clearTimeout(this.turnTimer);
+		this.turnTimer = undefined;
 	}
 
 	private flush(): void {
 		const text = this.partial.trimEnd();
-		if (text.trim()) this.lines.push(text);
+		if (text.trim()) this.record(text);
 		this.partial = "";
 	}
 
