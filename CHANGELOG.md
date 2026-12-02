@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3]
+
+- New `subagent_stop` tool: the model can cancel a subagent UNIX-style, targeting it by `id`
+  (`sa-1`) or by its label. `signal: "stop"` (default) aborts the running turn and keeps the
+  process alive for inspection; `signal: "kill"` terminates the process and drops it from
+  `/subagents`, which also frees a `maxRunning` slot. Same two actions as the overlay's `a`/`d`
+  keys. An ambiguous label is refused with the candidate ids, and `stop` refuses an agent that is
+  not running (`kill` releases it).
 ## [0.1.2]
 
 - `/subagents` is now a multi-agent overlay: `↑`/`↓` select an agent (and scroll in the

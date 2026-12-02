@@ -38,7 +38,7 @@ interface RegisteredTool {
 	}>;
 }
 
-function boot(client: FakeRpcClient) {
+function boot(client?: FakeRpcClient) {
 	const tools: RegisteredTool[] = [];
 	const renderers: Array<{ type: string; render: MessageRenderer }> = [];
 	const messages: Array<{ message: unknown; options: unknown }> = [];
@@ -54,7 +54,7 @@ function boot(client: FakeRpcClient) {
 			messages.push({ message, options }),
 	};
 	const started = subagentExtension(pi as never, {
-		createClient: () => client,
+		createClient: () => client ?? new FakeRpcClient(),
 	});
 	assert.equal(started, undefined);
 	const ctx = {
@@ -70,9 +70,11 @@ function boot(client: FakeRpcClient) {
 			},
 		},
 	};
-	const tool = tools[0];
+	const tool = tools.find((entry) => entry.name === "subagent");
+	const stopTool = tools.find((entry) => entry.name === "subagent_stop");
 	assert.ok(tool, "the subagent tool is registered");
-	return { tool, renderers, messages, statuses, ctx };
+	assert.ok(stopTool, "the subagent_stop tool is registered");
+	return { tool, stopTool, renderers, messages, statuses, ctx };
 }
 
 const text = (result: { content: Array<{ text: string }> }) =>
@@ -234,4 +236,122 @@ test("the notification renderer prints one compact line", () => {
 	);
 	const line = component.render(200).join("");
 	assert.match(line, /\[subagent done\] review \(sa-1\) 1m5s · ↕116k/);
+});
+
+test("subagent_stop aborts the running turn by id and keeps the agent", async () => {
+	const client = new FakeRpcClient();
+	const { tool, stopTool, messages, ctx } = boot(client);
+
+	const started = await tool.execute(
+		"call-1",
+		{ prompt: "review", label: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const id = /^(sa-\d+)/.exec(text(started))?.[1];
+	assert.ok(id, "the start result carries the id");
+
+	const result = await stopTool.execute(
+		"call-2",
+		{ id },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(result.isError, undefined);
+	assert.equal(client.abortCalls, 1);
+	assert.match(text(result), /stopped: the turn was aborted/);
+
+	// The process stays alive, so the settlement still reports it as aborted.
+	client.settle(true);
+	assert.equal(messages.length, 1);
+	const message = messages[0]?.message as { content: string };
+	assert.match(message.content, /<status>aborted<\/status>/);
+});
+
+test("subagent_stop resolves a label and kills the process", async () => {
+	const client = new FakeRpcClient();
+	const { tool, stopTool, ctx } = boot(client);
+
+	const started = await tool.execute(
+		"call-1",
+		{ prompt: "review", label: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const id = /^(sa-\d+)/.exec(text(started))?.[1];
+
+	const result = await stopTool.execute(
+		"call-2",
+		{ id: "review", signal: "kill" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(result.isError, undefined);
+	assert.match(text(result), new RegExp(`${id} \\(review\\) killed`));
+
+	// Gone from the list, so a second stop cannot resolve it.
+	const again = await stopTool.execute(
+		"call-3",
+		{ id: "review", signal: "kill" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(again.isError, true);
+	assert.match(text(again), /No subagent "review"\. Known subagents: none\./);
+});
+
+test("subagent_stop refuses to stop an agent that is not running", async () => {
+	const client = new FakeRpcClient();
+	const { tool, stopTool, ctx } = boot(client);
+
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	client.settle();
+
+	const result = await stopTool.execute(
+		"call-2",
+		{ id: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(result.isError, true);
+	assert.match(text(result), /\(review\) is not running \(done\)/);
+});
+
+test("subagent_stop asks for an id when a label is ambiguous", async () => {
+	const { tool, stopTool, ctx } = boot();
+
+	const first = await tool.execute(
+		"call-1",
+		{ prompt: "one", label: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const second = await tool.execute(
+		"call-2",
+		{ prompt: "two", label: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	const ids = [first, second].map(
+		(result) => /^(sa-\d+)/.exec(text(result))?.[1] as string,
+	);
+
+	const result = await stopTool.execute(
+		"call-3",
+		{ id: "review" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.equal(result.isError, true);
+	for (const id of ids) assert.match(text(result), new RegExp(id));
+	assert.match(text(result), /2 subagents are labelled "review"/);
 });

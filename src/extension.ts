@@ -3,6 +3,7 @@
  *
  * KISS subagents: one `pi --mode rpc` child process per subagent.
  * - `subagent` tool: the model delegates a self-contained task and gets the final answer.
+ * - `subagent_stop` tool: the model stops (abort the turn) or kills (drop the process) one.
  * - `/subagents`: pick a subagent and inspect its live transcript over RPC.
  */
 import type {
@@ -66,6 +67,19 @@ const parameters = Type.Object({
 		Type.Boolean({
 			description:
 				"That notification starts a new turn here (default: true); false keeps it passive",
+		}),
+	),
+});
+
+/** UNIX-style stop/kill: `stop` aborts the turn, `kill` terminates the process. */
+const stopParameters = Type.Object({
+	id: Type.String({
+		description: "Subagent id (e.g. sa-1) or the label it was started with",
+	}),
+	signal: Type.Optional(
+		Type.Union([Type.Literal("stop"), Type.Literal("kill")], {
+			description:
+				"stop: abort the running turn, the process stays alive (default); kill: terminate the process and drop it from the list",
 		}),
 	),
 });
@@ -201,6 +215,31 @@ export default function subagentExtension(
 		await subagent.dispose();
 	};
 
+	/** Find a subagent by id, falling back to an exact (case-insensitive) label. */
+	const resolve = (ref: string): { subagent: Subagent } | { error: string } => {
+		const wanted = ref.trim();
+		const byId = subagents.find((entry) => entry.id === wanted);
+		if (byId) return { subagent: byId };
+		const lowered = wanted.toLowerCase();
+		const byLabel = subagents.filter(
+			(entry) => entry.label.toLowerCase() === lowered,
+		);
+		if (byLabel.length === 1) return { subagent: byLabel[0] as Subagent };
+		if (byLabel.length > 1) {
+			return {
+				error: `${byLabel.length} subagents are labelled "${wanted}": ${byLabel
+					.map((entry) => `${entry.id} (${entry.status})`)
+					.join(", ")}. Retry with one of those ids.`,
+			};
+		}
+		const known = subagents.length
+			? subagents
+					.map((entry) => `${entry.id} (${entry.label}, ${entry.status})`)
+					.join(", ")
+			: "none";
+		return { error: `No subagent "${wanted}". Known subagents: ${known}.` };
+	};
+
 	// --- tool -----------------------------------------------------------------
 
 	pi.registerTool({
@@ -283,6 +322,74 @@ export default function subagentExtension(
 					{
 						type: "text",
 						text: `${subagent.id} started: ${subagent.label}. A notification will arrive when it finishes; do not poll it.`,
+					},
+				],
+				details: detailsOf(subagent),
+			};
+		},
+	});
+
+	// --- subagent_stop ---------------------------------------------------------
+	// UNIX-style, as in `kill -STOP` / `kill -KILL`.
+
+	pi.registerTool({
+		name: "subagent_stop",
+		label: "Subagent stop",
+		description:
+			'Stop or kill a subagent, UNIX style. `signal: "stop"` (default) aborts its running turn and keeps the process alive so it stays inspectable; `signal: "kill"` terminates the process and drops it from /subagents, which also frees a slot under maxRunning. Target it by id (e.g. sa-1) or by the label it was started with.',
+		promptSnippet:
+			"Stop or kill a subagent UNIX-style (stop aborts its turn, kill terminates it)",
+		promptGuidelines: [
+			"Do not launch a duplicate to cancel work: stop the running subagent with subagent_stop.",
+			'subagent_stop with signal: "stop" aborts the turn but keeps the process; signal: "kill" terminates it and frees a maxRunning slot.',
+		],
+		parameters: stopParameters,
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const signal = params.signal ?? "stop";
+			const found = resolve(params.id);
+			if ("error" in found) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: found.error }],
+					details: { id: params.id, signal },
+				};
+			}
+			const subagent = found.subagent;
+
+			if (signal === "stop" && subagent.status !== "running") {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: `${subagent.id} (${subagent.label}) is not running (${subagent.status}); nothing to stop. Use signal: "kill" to release it.`,
+						},
+					],
+					details: detailsOf(subagent),
+				};
+			}
+
+			if (signal === "kill") {
+				await drop(subagent);
+				status(ctx);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `${subagent.id} (${subagent.label}) killed: the process is gone and it left /subagents.`,
+						},
+					],
+					details: detailsOf(subagent),
+				};
+			}
+
+			await subagent.abort();
+			status(ctx);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `${subagent.id} (${subagent.label}) stopped: the turn was aborted and the process stays alive for inspection; a notification reports it as aborted. Use signal: "kill" to remove it.`,
 					},
 				],
 				details: detailsOf(subagent),

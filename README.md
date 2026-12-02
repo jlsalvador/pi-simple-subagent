@@ -7,6 +7,9 @@ client), and everything the UI shows comes from that channel.
 - **`subagent` tool**: the model delegates a self-contained task. The call returns as soon as the
   child is running; the answer arrives later as a `subagent-notification` message. Several calls in
   one assistant message run in parallel.
+- **`subagent_stop` tool**: the model cancels work UNIX-style, by `id` (`sa-1`) or by label:
+  `signal: "stop"` aborts the running turn and keeps the process alive for inspection,
+  `signal: "kill"` terminates it and drops it from `/subagents` (freeing a `maxRunning` slot).
 - **`/subagents`**: pick a subagent to open an overlay with its live transcript, status, model,
   tokens and session path. Keys: `a` abort, `s` steer / follow-up, `d` drop (kill the process),
   `q` close, `↑↓`/`PgUp`/`PgDn`/`g`/`G` scroll.
@@ -80,6 +83,20 @@ Consumed from RPC:
 | `agent_settled`                        | turn end (`done` / `aborted` status) |
 | `get_state`                            | model and session file               |
 | `abort`, `steer`, `prompt`             | overlay `a` and `s` keys             |
+
+## Stopping a subagent
+
+Same two actions from both sides, UNIX style (`kill -STOP` / `kill -KILL`):
+
+| Where       | Action                                     | Effect                                              |
+| ----------- | ------------------------------------------ | --------------------------------------------------- |
+| overlay `a` | `subagent_stop` `signal: "stop"` (default) | abort the running turn; the process stays alive     |
+| overlay `d` | `subagent_stop` `signal: "kill"`           | terminate the process and drop it from `/subagents` |
+
+The tool targets a subagent by `id` (`sa-1`) or by the label it was started with; an ambiguous
+label is refused with the candidate ids. `stop` requires a running turn (it refuses a settled one:
+use `kill` to release it), and the abort still delivers the usual `aborted` notification. `kill`
+works on any retained subagent and frees a `maxRunning` slot.
 
 ## Completion notifications
 
