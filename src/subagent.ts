@@ -32,7 +32,12 @@ export const MAX_TRANSCRIPT_LINES = 4_000;
 /** How long to wait for `agent_settled` after a stop before forcing the status. */
 export const STOP_FALLBACK_MS = 5_000;
 
-export type SubagentStatus = "running" | "done" | "stopped" | "error";
+export type SubagentStatus =
+	| "running"
+	| "done"
+	| "stopped"
+	| "killed"
+	| "error";
 
 /** Extension UI request as emitted by Pi in RPC mode (not in JsonAgentSessionEvent). */
 interface UiRequest {
@@ -118,6 +123,8 @@ export class Subagent {
 	readonly startedAt = Date.now();
 
 	status: SubagentStatus = "running";
+	/** A stop is in flight: the turn still runs, but asking again is pointless (the UI hides it). */
+	stopPending = false;
 	/** Final answer of the last assistant turn. */
 	result = "";
 	error?: string;
@@ -197,7 +204,8 @@ export class Subagent {
 
 	/** Stop the running turn. The process stays alive so it can still be inspected. */
 	async stop(): Promise<void> {
-		if (this.status !== "running" || !this.client) return;
+		if (this.status !== "running" || this.stopPending || !this.client) return;
+		this.stopPending = true;
 		const turn = this.turn;
 		this.push("(stop requested)");
 		await this.client.abort().catch(() => undefined);
@@ -227,6 +235,7 @@ export class Subagent {
 		const before = { status: this.status, error: this.error };
 		this.turn += 1;
 		this.status = "running";
+		this.stopPending = false;
 		this.error = undefined;
 		try {
 			const disposition = await client.prompt(text);
@@ -244,6 +253,20 @@ export class Subagent {
 		} finally {
 			this.changed();
 		}
+	}
+
+	/**
+	 * Interrupt whatever the child is doing by terminating its process (stop, by contrast,
+	 * aborts the turn and keeps the process alive). The entry stays listed so its transcript is still
+	 * inspectable; a turn that was running settles as `killed`.
+	 */
+	async kill(): Promise<void> {
+		if (!this.client) return;
+		const wasRunning = this.status === "running";
+		this.push("(killed)");
+		await this.dispose();
+		if (wasRunning) this.settle("killed");
+		else this.changed();
 	}
 
 	async dispose(): Promise<void> {
@@ -367,6 +390,7 @@ export class Subagent {
 		this.clearTurnTimeout();
 		this.flush();
 		this.status = status;
+		this.stopPending = false;
 		this.durationMs = Date.now() - this.startedAt;
 		this.record(
 			`■ ${status} in ${(this.durationMs / 1000).toFixed(1)}s${this.tokens ? ` · ${formatTokens(this.tokens)} tok` : ""}`,

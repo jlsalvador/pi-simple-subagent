@@ -14,9 +14,14 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { formatDuration, oneLine, type Subagent } from "./subagent.ts";
+import {
+	formatDuration,
+	oneLine,
+	type Subagent,
+	type SubagentStatus,
+} from "./subagent.ts";
 
-export type ViewerAction = "close" | "send" | "drop";
+export type ViewerAction = "close" | "send" | "delete";
 
 /** What the viewer resolves with: the chosen action plus the agent index the user ended on. */
 export interface ViewerResult {
@@ -28,6 +33,7 @@ const STATUS_COLOR = {
 	running: "accent",
 	done: "success",
 	stopped: "warning",
+	killed: "error",
 	error: "error",
 } as const;
 
@@ -44,8 +50,15 @@ const STATUS_ICON = {
 	running: "◉",
 	done: "●",
 	stopped: "◌",
+	killed: "⊘",
 	error: "✗",
 } as const;
+
+/**
+ * `d` becomes delete as soon as the turn is over: delete removes the entry and disposes the
+ * process itself, so there is nothing to kill first — `done` included.
+ */
+const isDeletable = (status: SubagentStatus): boolean => status !== "running";
 
 /** Empty-state box: the same frame, a message instead of a transcript. */
 async function openEmptySubagentViewer(
@@ -388,15 +401,36 @@ export async function openSubagentViewer(
 					}
 
 					const s = current();
-					const actions =
-						s.status === "running" ? "a stop · s send" : "s follow-up";
+					const status = s.status;
+					// Contextual footer: it follows the selection. A live turn offers stop/kill, once the
+					// turn is over the same `d` becomes delete, and `a` stops everything still running.
+					const anyRunning = subagents.some(
+						(agent) => agent.status === "running",
+					);
+					const actions = [
+						status === "running"
+							? "s send"
+							: status === "done" || status === "stopped"
+								? "s follow-up"
+								: "",
+						status === "running"
+							? s.stopPending
+								? "stopping…"
+								: "d stop"
+							: "",
+						status === "running" ? "D kill" : "",
+						isDeletable(status) ? "d delete" : "",
+						anyRunning ? "a stop all" : "",
+					]
+						.filter(Boolean)
+						.join(" · ");
 					const display = textLines().flatMap((line) => {
 						if (!wrap) return [line];
 						const rows = wrapTextWithAnsi(line, inner);
 						return rows.length ? rows : [""];
 					});
 					const footerTextFor = (p: { top: number; height: number }) =>
-						`← back · ↑↓/PgUp/PgDn scroll · ${wrap ? "w truncate" : "w wrap"} · f fullscreen · ${actions} · d drop · q/x close  ·  ${p.top + 1}-${p.top + p.height}/${display.length}`;
+						`← back · ↑↓/PgUp/PgDn scroll · ${wrap ? "w truncate" : "w wrap"} · f fullscreen · ${actions} · q/x close  ·  ${p.top + 1}-${p.top + p.height}/${display.length}`;
 					const positionOf = (footerCount: number) => {
 						const rows = tui.terminal?.rows ?? 24;
 						// Borders, header, two gaps, footer; +1 when a notice row is appended.
@@ -526,12 +560,32 @@ export async function openSubagentViewer(
 							tui.requestRender();
 						} else if (data === "w" || data === "W") {
 							toggleWrap();
-						} else if (data === "a") {
-							if (current().status === "running") void current().stop();
+						} else if (data === "d") {
+							const agent = current();
+							if (isDeletable(agent.status)) {
+								closeWith("delete");
+							} else if (agent.stopPending) {
+								notice = `${agent.id} is already stopping.`;
+								invalidate();
+								tui.requestRender();
+							} else {
+								void agent.stop();
+							}
+						} else if (data === "D") {
+							const agent = current();
+							if (agent.status === "running") {
+								void agent.kill();
+							} else {
+								notice = `${agent.id} is ${agent.status}; d deletes it.`;
+								invalidate();
+								tui.requestRender();
+							}
 						} else if (data === "s") {
 							closeWith("send");
-						} else if (data === "d") {
-							closeWith("drop");
+						} else if (data === "a") {
+							for (const agent of subagents)
+								if (agent.status === "running" && !agent.stopPending)
+									void agent.stop();
 						}
 					}
 				},

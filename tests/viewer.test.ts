@@ -161,7 +161,7 @@ test("detail overlay: g jumps to the top and G back to the bottom", async () => 
 	assert.equal(atBottom.at(-1), " line 50");
 });
 
-test("detail overlay: q closes, s sends, d drops and ← returns to the list", async () => {
+test("detail overlay: q closes, s sends, D kills and ← returns to the list", async () => {
 	const single = [fakeSubagent({ id: "sa-1", label: "one" })];
 
 	const closed = await openOverlay(single);
@@ -174,10 +174,16 @@ test("detail overlay: q closes, s sends, d drops and ← returns to the list", a
 	sent.component.handleInput("s");
 	assert.deepEqual(sent.result, { action: "send", index: 0 });
 
-	const dropped = await openOverlay(single);
-	dropped.component.handleInput("\r");
-	dropped.component.handleInput("d");
-	assert.deepEqual(dropped.result, { action: "drop", index: 0 });
+	let kills = 0;
+	const killed = await openOverlay([
+		fakeSubagent({ id: "sa-1", label: "one", onKill: () => (kills += 1) }),
+	]);
+	killed.component.handleInput("\r");
+	killed.component.handleInput("D");
+	await Promise.resolve();
+	assert.equal(kills, 1);
+	// Kill keeps the entry: the overlay stays open instead of resolving.
+	assert.equal(killed.result, undefined);
 
 	const back = await openOverlay(single);
 	back.component.handleInput("\r");
@@ -188,7 +194,31 @@ test("detail overlay: q closes, s sends, d drops and ← returns to the list", a
 	);
 });
 
-test("detail overlay: 'a' stops a running agent and nothing else", async () => {
+test("detail overlay: 'd' turns into delete once the turn is over", async () => {
+	const stopped = await openOverlay([
+		fakeSubagent({ id: "sa-1", status: "stopped" }),
+	]);
+	stopped.component.handleInput("\r");
+	stopped.component.handleInput("d");
+	assert.deepEqual(stopped.result, { action: "delete", index: 0 });
+
+	const killed = await openOverlay([
+		fakeSubagent({ id: "sa-2", status: "killed" }),
+	]);
+	killed.component.handleInput("\r");
+	killed.component.handleInput("d");
+	assert.deepEqual(killed.result, { action: "delete", index: 0 });
+
+	// A finished turn is deletable too: delete disposes the process, so nothing has to die first.
+	const done = await openOverlay([
+		fakeSubagent({ id: "sa-3", status: "done" }),
+	]);
+	done.component.handleInput("\r");
+	done.component.handleInput("d");
+	assert.deepEqual(done.result, { action: "delete", index: 0 });
+});
+
+test("detail overlay: 'd' stops a running agent and nothing else", async () => {
 	let stops = 0;
 	const onStop = () => {
 		stops += 1;
@@ -196,7 +226,7 @@ test("detail overlay: 'a' stops a running agent and nothing else", async () => {
 
 	const running = await openOverlay([fakeSubagent({ id: "sa-1", onStop })]);
 	running.component.handleInput("\r");
-	running.component.handleInput("a");
+	running.component.handleInput("d");
 	await Promise.resolve();
 	assert.equal(stops, 1);
 
@@ -204,9 +234,26 @@ test("detail overlay: 'a' stops a running agent and nothing else", async () => {
 		fakeSubagent({ id: "sa-2", status: "done", onStop }),
 	]);
 	done.component.handleInput("\r");
-	done.component.handleInput("a");
+	done.component.handleInput("d");
 	await Promise.resolve();
 	assert.equal(stops, 1);
+});
+
+test("detail overlay: 'a' stops every running agent and keeps the overlay open", async () => {
+	let stops = 0;
+	const onStop = () => {
+		stops += 1;
+	};
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-1", onStop }),
+		fakeSubagent({ id: "sa-2", onStop }),
+		fakeSubagent({ id: "sa-3", status: "done", onStop }),
+	]);
+	overlay.component.handleInput("\r");
+	overlay.component.handleInput("a");
+	await Promise.resolve();
+	assert.equal(stops, 2);
+	assert.equal(overlay.result, undefined);
 });
 
 test("fullscreen: a small terminal is refused and reports why in the body", async () => {

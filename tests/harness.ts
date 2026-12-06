@@ -40,6 +40,7 @@ export interface FakeSubagentOptions {
 	lines?: string[];
 	partial?: string;
 	onStop?: () => void;
+	onKill?: () => void;
 }
 
 /** An object satisfying the parts of `Subagent` the viewer reads. */
@@ -57,6 +58,7 @@ export function fakeSubagent(options: FakeSubagentOptions): Subagent {
 		partial: options.partial ?? "",
 		subscribe: () => () => {},
 		stop: async () => options.onStop?.(),
+		kill: async () => options.onKill?.(),
 	} as unknown as Subagent;
 }
 

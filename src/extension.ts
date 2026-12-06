@@ -3,7 +3,7 @@
  *
  * KISS subagents: one `pi --mode rpc` child process per subagent.
  * - `subagent` tool: the model delegates a self-contained task and gets the final answer.
- * - `subagent_stop` tool: the model stops (stop the turn) or kills (drop the process) one.
+ * - `subagent_stop` tool: the model stops the turn or kills (drop the process) one.
  * - `/subagents`: pick a subagent and inspect its live transcript over RPC.
  */
 import type {
@@ -71,7 +71,7 @@ const parameters = Type.Object({
 	),
 });
 
-/** UNIX-style stop/kill: `stop` stops the turn, `kill` terminates the process. */
+/** UNIX-style stop/kill: `kill -STOP` vs `kill -KILL`. */
 const stopParameters = Type.Object({
 	id: Type.String({
 		description: "Subagent id (e.g. sa-1) or the label it was started with",
@@ -79,7 +79,7 @@ const stopParameters = Type.Object({
 	signal: Type.Optional(
 		Type.Union([Type.Literal("stop"), Type.Literal("kill")], {
 			description:
-				"stop: halt the running turn, the process stays alive (default); kill: terminate the process and drop it from the list",
+				"stop: halt the running turn, the process stays alive (default); kill: terminate the process but keep it listed, which frees a maxRunning slot",
 		}),
 	),
 });
@@ -198,6 +198,14 @@ export default function subagentExtension(
 		lastStatus.delete(subagent);
 	};
 
+	/** Delete an entry from /subagents: remove it from the list and stop the process. */
+	const remove = async (subagent: Subagent) => {
+		const at = subagents.indexOf(subagent);
+		if (at >= 0) subagents.splice(at, 1);
+		unwatch(subagent);
+		await subagent.dispose();
+	};
+
 	const keep = (ctx: ExtensionContext, subagent: Subagent) => {
 		subagents.push(subagent);
 		watch(subagent);
@@ -211,16 +219,12 @@ export default function subagentExtension(
 		);
 		if (idle >= 0) {
 			const [evicted] = subagents.splice(idle, 1);
-			if (evicted) void evicted.dispose();
+			if (evicted) {
+				unwatch(evicted);
+				void evicted.dispose();
+			}
 		}
 		status(ctx);
-	};
-
-	const drop = async (subagent: Subagent) => {
-		const index = subagents.indexOf(subagent);
-		if (index >= 0) subagents.splice(index, 1);
-		unwatch(subagent);
-		await subagent.dispose();
 	};
 
 	/** Find a subagent by id, falling back to an exact (case-insensitive) label. */
@@ -348,12 +352,12 @@ export default function subagentExtension(
 		name: "subagent_stop",
 		label: "Subagent stop",
 		description:
-			'Stop or kill a subagent, UNIX style. `signal: "stop"` (default) stops its running turn and keeps the process alive so it stays inspectable; `signal: "kill"` terminates the process and drops it from /subagents, which also frees a slot under maxRunning. Target it by id (e.g. sa-1) or by the label it was started with.',
+			'Stop or kill a subagent, UNIX style. `signal: "stop"` (default) stops its running turn and keeps the process alive so it stays inspectable; `signal: "kill"` cuts the work in progress by terminating the process but keeps the entry listed, which also frees a slot under maxRunning. Target it by id (e.g. sa-1) or by the label it was started with.',
 		promptSnippet:
-			"Stop or kill a subagent UNIX-style (stop halts its turn, kill terminates it)",
+			"Stop or kill a subagent UNIX-style (stop halts the turn and keeps the process, kill interrupts the work in progress by terminating it)",
 		promptGuidelines: [
 			"Do not launch a duplicate to cancel work: stop the running subagent with subagent_stop.",
-			'subagent_stop with signal: "stop" stops the turn but keeps the process; signal: "kill" terminates it and frees a maxRunning slot.',
+			'subagent_stop with signal: "stop" stops the turn but keeps the process; signal: "kill" interrupts the work in progress by terminating the process and frees a maxRunning slot.',
 		],
 		parameters: stopParameters,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -382,13 +386,13 @@ export default function subagentExtension(
 			}
 
 			if (signal === "kill") {
-				await drop(subagent);
+				await subagent.kill();
 				status(ctx);
 				return {
 					content: [
 						{
 							type: "text",
-							text: `${subagent.id} (${subagent.label}) killed: the process is gone and it left /subagents.`,
+							text: `${subagent.id} (${subagent.label}) killed: the work in progress was interrupted, the process is gone, it stays listed and it frees a maxRunning slot.`,
 						},
 					],
 					details: detailsOf(subagent),
@@ -423,40 +427,38 @@ export default function subagentExtension(
 			index = Math.min(ended, Math.max(0, subagents.length - 1));
 
 			if (action === "close") return;
-			// The list can become empty while open (last agent dropped or evicted); show the empty state.
+			// The list can become empty while open (last agent evicted); show the empty state.
 			if (subagents.length === 0) continue;
 			const subagent = subagents[index];
 
-			if (action === "send") {
-				const text = await ctx.ui.input(
-					`Message to ${subagent.id}`,
-					subagent.status === "running"
-						? "steer the current run"
-						: "start a follow-up turn",
-				);
-				if (text?.trim()) {
-					try {
-						await subagent.send(text);
-					} catch (error) {
-						ctx.ui.notify(
-							`Could not send: ${error instanceof Error ? error.message : String(error)}`,
-							"error",
-						);
-					}
-				}
+			if (action === "delete") {
+				await remove(subagent);
+				status(ctx);
+				index = Math.min(index, Math.max(0, subagents.length - 1));
 				continue;
 			}
 
-			if (action === "drop") {
-				await drop(subagent);
-				status(ctx);
-				index = Math.min(index, Math.max(0, subagents.length - 1));
+			const text = await ctx.ui.input(
+				`Message to ${subagent.id}`,
+				subagent.status === "running"
+					? "steer the current run"
+					: "start a follow-up turn",
+			);
+			if (text?.trim()) {
+				try {
+					await subagent.send(text);
+				} catch (error) {
+					ctx.ui.notify(
+						`Could not send: ${error instanceof Error ? error.message : String(error)}`,
+						"error",
+					);
+				}
 			}
 		}
 	};
 
 	pi.registerCommand("subagents", {
-		description: "Inspect subagents: live transcript, stop, steer or drop",
+		description: "Inspect subagents: live transcript, stop, steer or kill",
 		handler: async (_args: string, ctx: ExtensionCommandContext) =>
 			openSubagentsViewer(ctx),
 	});
@@ -476,7 +478,7 @@ export default function subagentExtension(
 					? "success"
 					: status === "stopped"
 						? "warning"
-						: status === "error"
+						: status === "error" || status === "killed"
 							? "error"
 							: "accent";
 			const label = details?.label ?? "subagent";
@@ -498,15 +500,11 @@ export default function subagentExtension(
 	// --- lifecycle ------------------------------------------------------------
 
 	pi.on("session_shutdown", async () => {
-		const all = subagents.splice(0);
-		subscriptions.clear();
-		await Promise.all(all.map((subagent) => subagent.dispose()));
+		await Promise.all(subagents.splice(0).map(remove));
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		const stale = subagents.splice(0);
-		subscriptions.clear();
-		await Promise.all(stale.map((subagent) => subagent.dispose()));
+		await Promise.all(subagents.splice(0).map(remove));
 		status(ctx);
 	});
 }

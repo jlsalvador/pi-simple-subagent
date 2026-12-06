@@ -323,7 +323,8 @@ test("subagent_stop resolves a label and kills the process", async () => {
 	assert.equal(result.isError, undefined);
 	assert.match(text(result), new RegExp(`${id} \\(review\\) killed`));
 
-	// Gone from the list, so a second stop cannot resolve it.
+	// The entry stays listed, so resolving the same label still finds it; the process is
+	// already gone, so a second kill is a quiet no-op.
 	const again = await stopTool.execute(
 		"call-3",
 		{ id: "review", signal: "kill" },
@@ -331,8 +332,8 @@ test("subagent_stop resolves a label and kills the process", async () => {
 		undefined,
 		ctx,
 	);
-	assert.equal(again.isError, true);
-	assert.match(text(again), /No subagent "review"\. Known subagents: none\./);
+	assert.equal(again.isError, undefined);
+	assert.match(text(again), new RegExp(`${id} \\(review\\) killed`));
 });
 
 test("subagent_stop refuses to stop an agent that is not running", async () => {
