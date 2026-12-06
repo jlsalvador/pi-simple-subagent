@@ -60,56 +60,6 @@ const STATUS_ICON = {
  */
 const isDeletable = (status: SubagentStatus): boolean => status !== "running";
 
-/** Empty-state box: the same frame, a message instead of a transcript. */
-async function openEmptySubagentViewer(
-	ctx: ExtensionContext,
-): Promise<ViewerResult> {
-	return ctx.ui.custom<ViewerResult>(
-		(_tui, theme, _keybindings, done) => {
-			return {
-				render: (width: number) => {
-					const contentWidth = Math.max(1, width - 2);
-					const message = boxLine(
-						truncateToWidth(
-							theme.fg("dim", " No subagents in this session yet."),
-							contentWidth,
-						),
-						contentWidth,
-						theme,
-					);
-					const footer = boxLine(
-						truncateToWidth(theme.fg("dim", " q/x close"), contentWidth),
-						contentWidth,
-						theme,
-					);
-					return [
-						boxBorder(width, theme, "top"),
-						message,
-						boxLine("", contentWidth, theme),
-						footer,
-						boxBorder(width, theme, "bottom"),
-					];
-				},
-				handleInput: (data: string) => {
-					if (data === "q" || data === "x" || matchesKey(data, Key.escape)) {
-						done({ action: "close", index: 0 });
-					}
-				},
-				invalidate: () => {},
-			};
-		},
-		{
-			overlay: true,
-			overlayOptions: {
-				width: 96,
-				minWidth: 64,
-				margin: { top: 1, left: 1, right: 1 },
-				anchor: "top-right",
-			},
-		},
-	);
-}
-
 /**
  * Show the transcript and resolve with the action chosen by the user.
  * `subagents` is the shared live list; `initialIndex` is the agent to start on.
@@ -120,12 +70,9 @@ export async function openSubagentViewer(
 	subagents: Subagent[],
 	initialIndex: number,
 ): Promise<ViewerResult> {
-	if (subagents.length === 0) {
-		if (ctx.mode !== "tui") {
-			ctx.ui.notify("No subagents in this session yet.", "info");
-			return { action: "close", index: 0 };
-		}
-		return openEmptySubagentViewer(ctx);
+	if (subagents.length === 0 && ctx.mode !== "tui") {
+		ctx.ui.notify("No subagents in this session yet.", "info");
+		return { action: "close", index: 0 };
 	}
 
 	if (ctx.mode !== "tui") {
@@ -218,10 +165,13 @@ export async function openSubagentViewer(
 				}),
 			);
 
-			const current = () => subagents[Math.min(index, subagents.length - 1)];
+			// Undefined only while the list is empty, which keeps the overlay on the list view.
+			const current = (): Subagent | undefined =>
+				subagents[Math.min(index, subagents.length - 1)];
 
 			const textLines = () => {
 				const s = current();
+				if (!s) return [];
 				const all = [...s.lines];
 				if (s.partial.trim()) all.push(s.partial);
 				return all.length ? all : ["(waiting for output…)"];
@@ -299,13 +249,24 @@ export async function openSubagentViewer(
 						fullscreen = false;
 						rePresent();
 					}
+					// A list that emptied itself (the last entry was deleted) falls back to the list view.
+					if (mode === "detail" && !current()) {
+						mode = "list";
+						cachedWidth = -1;
+					}
 					const contentWidth = Math.max(1, width - 2);
 					lastContentWidth = contentWidth;
 					const inner = Math.max(1, contentWidth - 1);
 
 					if (mode === "list") {
+						const empty = subagents.length === 0;
 						const footerLines = wrapTextWithAnsi(
-							theme.fg("dim", "↑/↓ select · → open · f fullscreen · q/x close"),
+							theme.fg(
+								"dim",
+								empty
+									? "f fullscreen · q/x close"
+									: "↑/↓ select · → open · f fullscreen · q/x close",
+							),
 							inner,
 						);
 						const termRows = terminalSize().rows || 24;
@@ -328,20 +289,30 @@ export async function openSubagentViewer(
 						const running = subagents.filter(
 							(agent) => agent.status === "running",
 						).length;
-						const header = boxLine(
-							" " +
-								truncateToWidth(
-									theme.fg(
-										"dim",
-										`${subagents.length} subagent${subagents.length === 1 ? "" : "s"} · ${running} running`,
-									),
-									inner,
-								),
-							contentWidth,
-							theme,
-						);
+						const header = empty
+							? undefined
+							: boxLine(
+									" " +
+										truncateToWidth(
+											theme.fg(
+												"dim",
+												`${subagents.length} subagent${subagents.length === 1 ? "" : "s"} · ${running} running`,
+											),
+											inner,
+										),
+									contentWidth,
+									theme,
+								);
 
 						const body: string[] = [];
+						if (empty)
+							body.push(
+								boxLine(
+									` ${truncateToWidth(theme.fg("dim", "No subagents in this session yet."), inner)}`,
+									contentWidth,
+									theme,
+								),
+							);
 						for (
 							let i = listTop;
 							i < Math.min(subagents.length, listTop + listHeight);
@@ -388,7 +359,7 @@ export async function openSubagentViewer(
 						cachedWidth = width;
 						cachedLines = [
 							boxBorder(width, theme, "top"),
-							header,
+							...(header ? [header] : []),
 							boxLine("", contentWidth, theme),
 							...body,
 							boxLine("", contentWidth, theme),
@@ -401,6 +372,7 @@ export async function openSubagentViewer(
 					}
 
 					const s = current();
+					if (!s) return cachedLines;
 					const status = s.status;
 					// Contextual footer: it follows the selection. A live turn offers stop/kill, once the
 					// turn is over the same `d` becomes delete, and `a` stops everything still running.
@@ -536,7 +508,7 @@ export async function openSubagentViewer(
 							matchesKey(data, "return") ||
 							matchesKey(data, Key.right)
 						) {
-							setMode("detail");
+							if (subagents.length > 0) setMode("detail");
 						}
 					} else {
 						if (matchesKey(data, Key.left)) {
@@ -562,6 +534,7 @@ export async function openSubagentViewer(
 							toggleWrap();
 						} else if (data === "d") {
 							const agent = current();
+							if (!agent) return;
 							if (isDeletable(agent.status)) {
 								closeWith("delete");
 							} else if (agent.stopPending) {
@@ -573,6 +546,7 @@ export async function openSubagentViewer(
 							}
 						} else if (data === "D") {
 							const agent = current();
+							if (!agent) return;
 							if (agent.status === "running") {
 								void agent.kill();
 							} else {

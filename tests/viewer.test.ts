@@ -15,17 +15,18 @@ import {
 
 const WIDTH = 72;
 
-test("empty overlay: message, gap and footer, with no title row", async () => {
+test("empty overlay: message, gap and footer with fullscreen, no title row", async () => {
 	const { component } = await openOverlay([]);
 	const rows = renderRows(component, WIDTH);
 
-	// top border, message, gap, footer, bottom border.
-	assert.equal(rows.length, 5);
+	// top border, gap, message, gap, footer, bottom border.
+	assert.equal(rows.length, 6);
 	assert.match(rows[0] ?? "", /^╭─+╮$/);
-	assert.equal(content(rows[1] ?? ""), " No subagents in this session yet.");
-	assert.ok(isBlankRow(rows[2] ?? ""));
-	assert.equal(content(rows[3] ?? ""), " q/x close");
-	assert.match(rows[4] ?? "", /^╰─+╯$/);
+	assert.ok(isBlankRow(rows[1] ?? ""));
+	assert.equal(content(rows[2] ?? ""), " No subagents in this session yet.");
+	assert.ok(isBlankRow(rows[3] ?? ""));
+	assert.equal(content(rows[4] ?? ""), " f fullscreen · q/x close");
+	assert.match(rows[5] ?? "", /^╰─+╯$/);
 });
 
 test("empty overlay: every row spans the requested width", async () => {

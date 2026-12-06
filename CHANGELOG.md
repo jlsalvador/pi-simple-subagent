@@ -22,6 +22,8 @@
   kill no longer closes the overlay.
 - The overlay frame takes the theme's `borderAccent` token instead of `dim`, so the box is visible in
   every theme (the side `│` lines stay dim); no hardcoded RGB like the sibling overlay.
+- The empty state is the same overlay now (message plus the usual frame and footer, `f fullscreen`
+  included) instead of a bare box that only offered `q/x close`.
 ## [0.1.4]
 
 - Pi 1.8's `pi.appendUsage()` accounts every subagent assistant message in the parent session, so
