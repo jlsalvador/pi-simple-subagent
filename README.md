@@ -8,34 +8,44 @@ client), and everything the UI shows comes from that channel.
   child is running; the answer arrives later as a `subagent-notification` message. Several calls in
   one assistant message run in parallel.
 - **`subagent_stop` tool**: the model cancels work UNIX-style, by `id` (`sa-1`) or by label:
-  `signal: "stop"` aborts the running turn and keeps the process alive for inspection,
-  `signal: "kill"` terminates it and drops it from `/subagents` (freeing a `maxRunning` slot).
-- **`/subagents`**: pick a subagent to open an overlay with its live transcript, status, model,
-  tokens and session path. Keys: `a` abort, `s` steer / follow-up, `d` drop (kill the process),
-  `q` close, `↑↓`/`PgUp`/`PgDn`/`g`/`G` scroll.
+  `signal: "stop"` stops the running turn and keeps the process alive for inspection,
+  `signal: "kill"` terminates it and keeps the entry listed (also freeing a `maxRunning` slot).
+- **`/subagents`** (`Ctrl+Alt+A`): pick a subagent to open an overlay with its live transcript,
+  status, model, tokens and session path. The footer follows the selection, like the sibling
+  `pi-simple-background-tasks` overlay: `s` send / follow-up, `d` stop while the turn runs (hidden
+  once the stop is requested) and `d` delete once it is over, `D` kill while the turn runs, `a`
+  stop all running agents, `q`/`x` close, `w` wrap, `f` fullscreen, and
+  `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`g`/`G` scroll.
 
 ## Install
 
-It is already linked at `~/.pi/agent/extensions/pi-simple-subagent`; Pi discovers it on start and
-`/reload` reloads it. Alternatives:
+Published as [`pi-simple-subagent`](https://www.npmjs.com/package/pi-simple-subagent) on npm and
+maintained on [GitHub](https://github.com/jlsalvador/pi-simple-subagent).
 
 ```bash
-# manual symlink (current setup)
-ln -sfn /home/jlsalvador/src/pi-simple-subagent ~/.pi/agent/extensions/pi-simple-subagent
+# from the npm registry (declared in ~/.pi/agent/settings.json)
+pi install npm:pi-simple-subagent
 
-# or as a local package (declared in settings.json)
-pi install ./path/to/pi-simple-subagent
+# or straight from the repository, pinned to a tag
+pi install git:github.com/jlsalvador/pi-simple-subagent@v0.1.4
 
-# try it without installing
-pi -e /home/jlsalvador/src/pi-simple-subagent
+# try it for one invocation without adding it to settings
+pi -e npm:pi-simple-subagent
 ```
 
+Pi discovers the extension on start; `/reload` picks up a new version.
+
 ## Development
+
+```bash
+git clone https://github.com/jlsalvador/pi-simple-subagent.git
+cd pi-simple-subagent
+```
 
 Pi injects the `@earendil-works/*` packages at runtime; link them for an editor/typecheck session:
 
 ```bash
-G="$HOME/.bun/install/global/node_modules"   # or: G="$(npm root -g)"
+G="$(npm root -g)"
 mkdir -p node_modules/@earendil-works node_modules
 for package in pi-coding-agent pi-tui; do
   ln -sfn "$G/@earendil-works/$package" "node_modules/@earendil-works/$package"
@@ -80,22 +90,27 @@ Consumed from RPC:
 | `message_update` / `message_end`       | live transcript and final answer     |
 | `tool_execution_start/end`             | `⏺ tool args` / `✓`, `✗` lines       |
 | `auto_retry_start`, `compaction_start` | transcript notes                     |
-| `agent_settled`                        | turn end (`done` / `aborted` status) |
+| `agent_settled`                        | turn end (`done` / `stopped` status) |
 | `get_state`                            | model and session file               |
-| `abort`, `steer`, `prompt`             | overlay `a` and `s` keys             |
+| `stop`, `steer`, `prompt`              | overlay `k` and `s` keys             |
 
 ## Stopping a subagent
 
-Same two actions from both sides, UNIX style (`kill -STOP` / `kill -KILL`):
+`stop` ends the running turn but leaves the process alive, so the subagent stays inspectable and
+accepts a follow-up. `kill` interrupts the work in progress: it terminates the process, so nothing
+of that turn survives. The overlay puts them on `d` and `D`, and once the turn is over the same `d`
+deletes the entry:
 
-| Where       | Action                                     | Effect                                              |
-| ----------- | ------------------------------------------ | --------------------------------------------------- |
-| overlay `a` | `subagent_stop` `signal: "stop"` (default) | abort the running turn; the process stays alive     |
-| overlay `d` | `subagent_stop` `signal: "kill"`           | terminate the process and drop it from `/subagents` |
+| Where       | Action                                     | Effect                                                    |
+| ----------- | ------------------------------------------ | --------------------------------------------------------- |
+| overlay `d` | `subagent_stop` `signal: "stop"` (default) | while running: stop the turn; the process stays alive     |
+| overlay `D` | `subagent_stop` `signal: "kill"`           | while running: interrupt the work in progress and kill it |
+| overlay `a` | —                                          | stop every running agent at once                          |
+| overlay `d` | —                                          | once over: delete the entry (also disposes the process)   |
 
 The tool targets a subagent by `id` (`sa-1`) or by the label it was started with; an ambiguous
 label is refused with the candidate ids. `stop` requires a running turn (it refuses a settled one:
-use `kill` to release it), and the abort still delivers the usual `aborted` notification. `kill`
+use `kill` to release it), and the stop still delivers the usual `stopped` notification. `kill`
 works on any retained subagent and frees a `maxRunning` slot.
 
 ## Completion notifications
@@ -151,7 +166,7 @@ Unknown keys and invalid values are hard errors. Environment variables override 
   **auto-cancelled** and noted in the transcript, because nobody can answer them from here.
 - `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
   (override: `PI_CLI_PATH`).
-- A turn is aborted after 30 minutes by default (`timeoutSeconds`) and noted in the transcript; the
+- A turn is stopped after 30 minutes by default (`timeoutSeconds`) and noted in the transcript; the
   process stays alive for inspection.
 - At most 8 subagents run at once (`maxRunning`); beyond that the tool refuses with an explicit
   error instead of queueing.
@@ -162,6 +177,6 @@ Unknown keys and invalid values are hard errors. Environment variables override 
 
 ```
 src/extension.ts   `subagent` tool + `/subagents` command + footer status
-src/subagent.ts    RPC child process, transcript, abort/steer, session
+src/subagent.ts    RPC child process, transcript, stop/steer, session
 src/viewer.ts      TUI overlay (transcript + scrolling + actions)
 ```

@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+- Terminology: the action is **stop** everywhere (`stop`, `stopped`). The overlay keys now mirror
+  `pi-simple-background-tasks`: `d` stop / `d delete` (contextual) and `D` kill, `a` stop all; the
+  old `k` stop and `K` kill are gone, and `j`/`k` scroll the transcript again (`↑↓`/`PgUp`/`PgDn`/
+  `g`/`G` still work).
+- The settled status is `stopped` instead of `aborted` in the tool result and the notification
+  body; `Subagent#stop()` and `stopFallbackMs` replace `abort()`/`abortFallbackMs`.
+- `stop` and `kill` are now documented by what they do to a running turn: `stop` ends the turn and
+  keeps the process (the subagent stays inspectable and accepts a follow-up), `kill` interrupts the
+  work in progress by terminating the process. A kill no longer removes the entry: it stays listed
+  as `killed` (`⊘`), which still frees a `maxRunning` slot. `subagent_stop signal: "kill"` and the
+  overlay's `D` both behave that way.
+- Once the turn is over, that same `d` becomes delete: it removes the entry from `/subagents` and
+  disposes the process, so `done` is deletable too and nothing has to be killed first. Only a
+  running agent is stopped instead.
+- The overlay footer follows the selection: `s send · d stop · D kill` while a turn runs, the stop
+  action disappears once the stop is requested (`stopping…`), `D` is only offered while the turn
+  runs, a finished entry offers `d delete`, and `a stop all` shows while anything is running. A
+  kill no longer closes the overlay.
 ## [0.1.4]
 
 - Pi 1.8's `pi.appendUsage()` accounts every subagent assistant message in the parent session, so
