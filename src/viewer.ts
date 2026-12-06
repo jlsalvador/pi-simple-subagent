@@ -55,10 +55,12 @@ const STATUS_ICON = {
 } as const;
 
 /**
- * `d` becomes delete as soon as the turn is over: delete removes the entry and disposes the
- * process itself, so there is nothing to kill first — `done` included.
+ * `d` becomes delete for the settled states only: `done`, `stopped` and `killed`. Deleting
+ * disposes the process itself, so nothing has to be killed first; an `error` entry (the child
+ * died mid-turn) only leaves `/subagents` through eviction or shutdown.
  */
-const isDeletable = (status: SubagentStatus): boolean => status !== "running";
+const isDeletable = (status: SubagentStatus): boolean =>
+	status === "done" || status === "stopped" || status === "killed";
 
 /**
  * Show the transcript and resolve with the action chosen by the user.
@@ -241,6 +243,71 @@ export async function openSubagentViewer(
 				done({ action, index });
 			};
 
+			/**
+			 * Contextual actions for one agent, shared by the list and the detail footers so both
+			 * show what the keys do there: `d` stops a live turn and deletes once it is over, `D`
+			 * kills only while the turn runs, and `a` stops every running agent.
+			 */
+			const actionsFor = (agent: Subagent): string => {
+				const status = agent.status;
+				const anyRunning = subagents.some(
+					(entry) => entry.status === "running",
+				);
+				return [
+					status === "running"
+						? "s send"
+						: status === "done" || status === "stopped"
+							? "s follow-up"
+							: "",
+					status === "running"
+						? agent.stopPending
+							? "stopping…"
+							: "d stop"
+						: "",
+					status === "running" ? "D kill" : "",
+					isDeletable(status) ? "d delete" : "",
+					anyRunning ? "a stop all" : "",
+				]
+					.filter(Boolean)
+					.join(" · ");
+			};
+
+			const flash = (message: string) => {
+				notice = message;
+				invalidate();
+				tui.requestRender();
+			};
+
+			/**
+			 * `d`: delete a done/stopped/killed entry, stop a running one, and explain why an
+			 * errored entry (nothing to stop, nothing to delete) stays put.
+			 */
+			const stopOrDelete = () => {
+				const agent = current();
+				if (!agent) return;
+				if (isDeletable(agent.status)) closeWith("delete");
+				else if (agent.status !== "running")
+					flash(
+						`${agent.id} is ${agent.status}; only done, stopped or killed entries can be deleted.`,
+					);
+				else if (agent.stopPending) flash(`${agent.id} is already stopping.`);
+				else void agent.stop();
+			};
+
+			/** `D`: terminate the process, which only makes sense while the turn runs. */
+			const killSelected = () => {
+				const agent = current();
+				if (!agent) return;
+				if (agent.status === "running") void agent.kill();
+				else flash(`${agent.id} is ${agent.status}; d deletes it.`);
+			};
+
+			const stopAll = () => {
+				for (const agent of subagents)
+					if (agent.status === "running" && !agent.stopPending)
+						void agent.stop();
+			};
+
 			component = {
 				render: (width: number) => {
 					if (cachedWidth === width) return cachedLines;
@@ -260,15 +327,20 @@ export async function openSubagentViewer(
 
 					if (mode === "list") {
 						const empty = subagents.length === 0;
-						const footerLines = wrapTextWithAnsi(
-							theme.fg(
-								"dim",
-								empty
-									? "f fullscreen · q/x close"
-									: "↑/↓ select · → open · f fullscreen · q/x close",
-							),
-							inner,
-						);
+						const selected = current();
+						// The list footer is contextual too, so a finished row shows its delete key.
+						const help = !selected
+							? "f fullscreen · q/x close"
+							: [
+									"↑/↓ select",
+									"→ open",
+									actionsFor(selected),
+									"f fullscreen",
+									"q/x close",
+								]
+									.filter(Boolean)
+									.join(" · ");
+						const footerLines = wrapTextWithAnsi(theme.fg("dim", help), inner);
 						const termRows = terminalSize().rows || 24;
 						const budget = Math.max(
 							3,
@@ -373,36 +445,24 @@ export async function openSubagentViewer(
 
 					const s = current();
 					if (!s) return cachedLines;
-					const status = s.status;
-					// Contextual footer: it follows the selection. A live turn offers stop/kill, once the
-					// turn is over the same `d` becomes delete, and `a` stops everything still running.
-					const anyRunning = subagents.some(
-						(agent) => agent.status === "running",
-					);
-					const actions = [
-						status === "running"
-							? "s send"
-							: status === "done" || status === "stopped"
-								? "s follow-up"
-								: "",
-						status === "running"
-							? s.stopPending
-								? "stopping…"
-								: "d stop"
-							: "",
-						status === "running" ? "D kill" : "",
-						isDeletable(status) ? "d delete" : "",
-						anyRunning ? "a stop all" : "",
-					]
-						.filter(Boolean)
-						.join(" · ");
+					const actions = actionsFor(s);
 					const display = textLines().flatMap((line) => {
 						if (!wrap) return [line];
 						const rows = wrapTextWithAnsi(line, inner);
 						return rows.length ? rows : [""];
 					});
 					const footerTextFor = (p: { top: number; height: number }) =>
-						`← back · ↑↓/PgUp/PgDn scroll · ${wrap ? "w truncate" : "w wrap"} · f fullscreen · ${actions} · q/x close  ·  ${p.top + 1}-${p.top + p.height}/${display.length}`;
+						[
+							"← back",
+							"↑↓/PgUp/PgDn scroll",
+							wrap ? "w truncate" : "w wrap",
+							"f fullscreen",
+							actions,
+							"q/x close",
+							`${p.top + 1}-${p.top + p.height}/${display.length}`,
+						]
+							.filter(Boolean)
+							.join(" · ");
 					const positionOf = (footerCount: number) => {
 						const rows = tui.terminal?.rows ?? 24;
 						// Borders, header, two gaps, footer; +1 when a notice row is appended.
@@ -509,6 +569,14 @@ export async function openSubagentViewer(
 							matchesKey(data, Key.right)
 						) {
 							if (subagents.length > 0) setMode("detail");
+						} else if (data === "d") {
+							stopOrDelete();
+						} else if (data === "D") {
+							killSelected();
+						} else if (data === "s") {
+							closeWith("send");
+						} else if (data === "a") {
+							stopAll();
 						}
 					} else {
 						if (matchesKey(data, Key.left)) {
@@ -533,33 +601,13 @@ export async function openSubagentViewer(
 						} else if (data === "w" || data === "W") {
 							toggleWrap();
 						} else if (data === "d") {
-							const agent = current();
-							if (!agent) return;
-							if (isDeletable(agent.status)) {
-								closeWith("delete");
-							} else if (agent.stopPending) {
-								notice = `${agent.id} is already stopping.`;
-								invalidate();
-								tui.requestRender();
-							} else {
-								void agent.stop();
-							}
+							stopOrDelete();
 						} else if (data === "D") {
-							const agent = current();
-							if (!agent) return;
-							if (agent.status === "running") {
-								void agent.kill();
-							} else {
-								notice = `${agent.id} is ${agent.status}; d deletes it.`;
-								invalidate();
-								tui.requestRender();
-							}
+							killSelected();
 						} else if (data === "s") {
 							closeWith("send");
 						} else if (data === "a") {
-							for (const agent of subagents)
-								if (agent.status === "running" && !agent.stopPending)
-									void agent.stop();
+							stopAll();
 						}
 					}
 				},

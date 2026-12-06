@@ -13,13 +13,13 @@
   work in progress by terminating the process. A kill no longer removes the entry: it stays listed
   as `killed` (`⊘`), which still frees a `maxRunning` slot. `subagent_stop signal: "kill"` and the
   overlay's `D` both behave that way.
-- Once the turn is over, that same `d` becomes delete: it removes the entry from `/subagents` and
-  disposes the process, so `done` is deletable too and nothing has to be killed first. Only a
-  running agent is stopped instead.
-- The overlay footer follows the selection: `s send · d stop · D kill` while a turn runs, the stop
-  action disappears once the stop is requested (`stopping…`), `D` is only offered while the turn
-  runs, a finished entry offers `d delete`, and `a stop all` shows while anything is running. A
-  kill no longer closes the overlay.
+- `d` becomes delete for `done`, `stopped` and `killed` entries: it removes the entry from
+  `/subagents` and disposes the process, so nothing has to be killed first. It never shows while
+  the turn runs (there `d` stops), and an `error` entry stays listed until eviction or shutdown.
+- Both footers (list and detail) follow the selection and show the same actions: `s send · d stop ·
+  D kill` while a turn runs, `stopping…` once the stop is requested, `d delete` for settled
+  entries, and `a stop all` while anything is running. `d`/`D`/`a`/`s` also work from the list, so
+  an entry can be stopped or deleted without opening it, and a kill no longer closes the overlay.
 - The overlay frame takes the theme's `borderAccent` token instead of `dim`, so the box is visible in
   every theme (the side `│` lines stay dim); no hardcoded RGB like the sibling overlay.
 - The empty state is the same overlay now (message plus the usual frame and footer, `f fullscreen`

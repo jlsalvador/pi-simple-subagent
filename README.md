@@ -13,8 +13,8 @@ client), and everything the UI shows comes from that channel.
 - **`/subagents`** (`Ctrl+Alt+A`): pick a subagent to open an overlay with its live transcript,
   status, model, tokens and session path. The footer follows the selection, like the sibling
   `pi-simple-background-tasks` overlay: `s` send / follow-up, `d` stop while the turn runs (hidden
-  once the stop is requested) and `d` delete once it is over, `D` kill while the turn runs, `a`
-  stop all running agents, `q`/`x` close, `w` wrap, `f` fullscreen, and
+  once the stop is requested) and `d` delete for `done`, `stopped` or `killed` entries, `D` kill
+  while the turn runs, `a` stop all running agents, `q`/`x` close, `w` wrap, `f` fullscreen, and
   `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`g`/`G` scroll.
 
 ## Install
@@ -92,12 +92,12 @@ accepts a follow-up. `kill` interrupts the work in progress: it terminates the p
 of that turn survives. The overlay puts them on `d` and `D`, and once the turn is over the same `d`
 deletes the entry:
 
-| Where       | Action                                     | Effect                                                    |
-| ----------- | ------------------------------------------ | --------------------------------------------------------- |
-| overlay `d` | `subagent_stop` `signal: "stop"` (default) | while running: stop the turn; the process stays alive     |
-| overlay `D` | `subagent_stop` `signal: "kill"`           | while running: interrupt the work in progress and kill it |
-| overlay `a` | —                                          | stop every running agent at once                          |
-| overlay `d` | —                                          | once over: delete the entry (also disposes the process)   |
+| Where       | Action                                     | Effect                                                          |
+| ----------- | ------------------------------------------ | --------------------------------------------------------------- |
+| overlay `d` | `subagent_stop` `signal: "stop"` (default) | while running: stop the turn; the process stays alive           |
+| overlay `D` | `subagent_stop` `signal: "kill"`           | while running: interrupt the work in progress and kill it       |
+| overlay `a` | —                                          | stop every running agent at once                                |
+| overlay `d` | —                                          | delete a `done`, `stopped` or `killed` entry (also disposes it) |
 
 The tool targets a subagent by `id` (`sa-1`) or by the label it was started with; an ambiguous
 label is refused with the candidate ids. `stop` requires a running turn (it refuses a settled one:

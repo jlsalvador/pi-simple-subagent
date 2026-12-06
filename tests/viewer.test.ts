@@ -63,9 +63,13 @@ test("list overlay: counts in the header, gaps around the body, footer last", as
 	assert.ok(body[0]?.startsWith("› sa-7 · ● done · review parser · "));
 	assert.ok(body[0]?.endsWith(" · ↕12k · prov/model"));
 	assert.ok(body[1]?.startsWith("  sa-8 · ◉ running · run tests"));
-	assert.equal(footerStart(rows), rows.length - 2);
-	assert.ok(isBlankRow(rows[rows.length - 3] ?? ""));
-	assert.ok(content(rows[rows.length - 2] ?? "").includes("↑/↓ select"));
+	// The footer is contextual and may wrap, so read it as a block up to the bottom border.
+	const footer = rows
+		.slice(footerStart(rows), rows.length - 1)
+		.map(content)
+		.join(" ");
+	assert.match(footer, /↑\/↓ select · → open · s follow-up · d delete/);
+	assert.match(rows[rows.length - 1] ?? "", /^╰─+╯$/);
 });
 
 test("list overlay: a single agent reads in the singular", async () => {
@@ -217,6 +221,60 @@ test("detail overlay: 'd' turns into delete once the turn is over", async () => 
 	done.component.handleInput("\r");
 	done.component.handleInput("d");
 	assert.deepEqual(done.result, { action: "delete", index: 0 });
+});
+
+test("list overlay: the footer is contextual and the keys act on the selection", async () => {
+	const stopped = await openOverlay([
+		fakeSubagent({ id: "sa-1", status: "stopped" }),
+	]);
+	const footer = renderRows(stopped.component, WIDTH).map(content).join(" ");
+	assert.match(footer, /↑\/↓ select · → open · s follow-up · d delete/);
+
+	// No need to open the detail view: `d` deletes the selected stopped entry from the list.
+	stopped.component.handleInput("d");
+	assert.deepEqual(stopped.result, { action: "delete", index: 0 });
+
+	let stops = 0;
+	const running = await openOverlay([
+		fakeSubagent({ id: "sa-2", onStop: () => (stops += 1) }),
+	]);
+	running.component.handleInput("d");
+	await Promise.resolve();
+	assert.equal(stops, 1);
+	assert.equal(running.result, undefined);
+});
+
+test("overlay: only done, stopped or killed entries offer delete", async () => {
+	for (const status of [
+		"running",
+		"done",
+		"stopped",
+		"killed",
+		"error",
+	] as const) {
+		const overlay = await openOverlay([fakeSubagent({ id: "sa-1", status })]);
+		const footer = renderRows(overlay.component, WIDTH).map(content).join(" ");
+		const deletable =
+			status === "done" || status === "stopped" || status === "killed";
+		assert.equal(
+			footer.includes("d delete"),
+			deletable,
+			`${status} should ${deletable ? "" : "not "}offer delete`,
+		);
+	}
+
+	// An errored entry has nothing to stop and nothing to delete: it stays put with a notice.
+	const errored = await openOverlay([
+		fakeSubagent({ id: "sa-9", status: "error" }),
+	]);
+	errored.component.handleInput("d");
+	assert.equal(errored.result, undefined);
+	const notice = renderRows(errored.component, WIDTH)
+		.map(content)
+		.find((row) =>
+			row.includes("only done, stopped or killed entries can be deleted"),
+		);
+	assert.ok(notice);
 });
 
 test("detail overlay: 'd' stops a running agent and nothing else", async () => {
