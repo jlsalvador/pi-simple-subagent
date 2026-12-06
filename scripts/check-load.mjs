@@ -18,7 +18,7 @@ const cli =
 
 const child = spawn(
 	"node",
-	[cli, "--mode", "rpc", "--no-session", "-e", repo],
+	[cli, "--mode", "rpc", "--no-session", "-ne", "-e", repo],
 	{
 		cwd: repo,
 		stdio: ["pipe", "pipe", "pipe"],
