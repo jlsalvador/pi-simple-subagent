@@ -14,6 +14,14 @@
 		"subagent"
 	],
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/jlsalvador/pi-simple-subagent.git"
+	},
+	"homepage": "https://github.com/jlsalvador/pi-simple-subagent#readme",
+	"bugs": {
+		"url": "https://github.com/jlsalvador/pi-simple-subagent/issues"
+	},
 	"pi": {
 		"extensions": [
 			"./src/extension.ts"
