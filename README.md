@@ -40,18 +40,8 @@ Pi discovers the extension on start; `/reload` picks up a new version.
 ```bash
 git clone https://github.com/jlsalvador/pi-simple-subagent.git
 cd pi-simple-subagent
-```
-
-Pi injects the `@earendil-works/*` packages at runtime; link them for an editor/typecheck session:
-
-```bash
-G="$(npm root -g)"
-mkdir -p node_modules/@earendil-works node_modules
-for package in pi-coding-agent pi-tui; do
-  ln -sfn "$G/@earendil-works/$package" "node_modules/@earendil-works/$package"
-done
-ln -sfn "$G/typebox" node_modules/typebox
-ln -sfn "$G/@types" node_modules/@types
+npm install            # peer packages (@earendil-works/*, typebox) plus dev deps
+pi install .           # register this checkout as a package
 
 node scripts/check-load.mjs                  # extension loads + /subagents registered (no model call)
 npm test                                      # overlay rendering + helper tests (node:test, no model call)
