@@ -3,7 +3,7 @@
  *
  * KISS subagents: one `pi --mode rpc` child process per subagent.
  * - `subagent` tool: the model delegates a self-contained task and gets the final answer.
- * - `subagent_stop` tool: the model stops (abort the turn) or kills (drop the process) one.
+ * - `subagent_stop` tool: the model stops (stop the turn) or kills (drop the process) one.
  * - `/subagents`: pick a subagent and inspect its live transcript over RPC.
  */
 import type {
@@ -71,7 +71,7 @@ const parameters = Type.Object({
 	),
 });
 
-/** UNIX-style stop/kill: `stop` aborts the turn, `kill` terminates the process. */
+/** UNIX-style stop/kill: `stop` stops the turn, `kill` terminates the process. */
 const stopParameters = Type.Object({
 	id: Type.String({
 		description: "Subagent id (e.g. sa-1) or the label it was started with",
@@ -79,7 +79,7 @@ const stopParameters = Type.Object({
 	signal: Type.Optional(
 		Type.Union([Type.Literal("stop"), Type.Literal("kill")], {
 			description:
-				"stop: abort the running turn, the process stays alive (default); kill: terminate the process and drop it from the list",
+				"stop: halt the running turn, the process stays alive (default); kill: terminate the process and drop it from the list",
 		}),
 	),
 });
@@ -308,8 +308,8 @@ export default function subagentExtension(
 				details: detailsOf(subagent),
 			});
 
-			const abort = () => void subagent.abort();
-			signal?.addEventListener("abort", abort);
+			const cancel = () => void subagent.stop();
+			signal?.addEventListener("abort", cancel);
 			try {
 				await subagent.start();
 			} catch (error) {
@@ -325,7 +325,7 @@ export default function subagentExtension(
 					details: detailsOf(subagent),
 				};
 			} finally {
-				signal?.removeEventListener("abort", abort);
+				signal?.removeEventListener("abort", cancel);
 				status(ctx);
 			}
 
@@ -348,12 +348,12 @@ export default function subagentExtension(
 		name: "subagent_stop",
 		label: "Subagent stop",
 		description:
-			'Stop or kill a subagent, UNIX style. `signal: "stop"` (default) aborts its running turn and keeps the process alive so it stays inspectable; `signal: "kill"` terminates the process and drops it from /subagents, which also frees a slot under maxRunning. Target it by id (e.g. sa-1) or by the label it was started with.',
+			'Stop or kill a subagent, UNIX style. `signal: "stop"` (default) stops its running turn and keeps the process alive so it stays inspectable; `signal: "kill"` terminates the process and drops it from /subagents, which also frees a slot under maxRunning. Target it by id (e.g. sa-1) or by the label it was started with.',
 		promptSnippet:
-			"Stop or kill a subagent UNIX-style (stop aborts its turn, kill terminates it)",
+			"Stop or kill a subagent UNIX-style (stop halts its turn, kill terminates it)",
 		promptGuidelines: [
 			"Do not launch a duplicate to cancel work: stop the running subagent with subagent_stop.",
-			'subagent_stop with signal: "stop" aborts the turn but keeps the process; signal: "kill" terminates it and frees a maxRunning slot.',
+			'subagent_stop with signal: "stop" stops the turn but keeps the process; signal: "kill" terminates it and frees a maxRunning slot.',
 		],
 		parameters: stopParameters,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -395,13 +395,13 @@ export default function subagentExtension(
 				};
 			}
 
-			await subagent.abort();
+			await subagent.stop();
 			status(ctx);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `${subagent.id} (${subagent.label}) stopped: the turn was aborted and the process stays alive for inspection; a notification reports it as aborted. Use signal: "kill" to remove it.`,
+						text: `${subagent.id} (${subagent.label}) stopped: the turn ended and the process stays alive for inspection; a notification reports it as stopped. Use signal: "kill" to remove it.`,
 					},
 				],
 				details: detailsOf(subagent),
@@ -456,7 +456,7 @@ export default function subagentExtension(
 	};
 
 	pi.registerCommand("subagents", {
-		description: "Inspect subagents: live transcript, abort, steer or drop",
+		description: "Inspect subagents: live transcript, stop, steer or drop",
 		handler: async (_args: string, ctx: ExtensionCommandContext) =>
 			openSubagentsViewer(ctx),
 	});
@@ -474,7 +474,7 @@ export default function subagentExtension(
 			const color: ThemeColor =
 				status === "done"
 					? "success"
-					: status === "aborted"
+					: status === "stopped"
 						? "warning"
 						: status === "error"
 							? "error"

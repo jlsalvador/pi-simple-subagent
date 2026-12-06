@@ -3,11 +3,11 @@ import test from "node:test";
 import { Subagent } from "../src/subagent.ts";
 import { FakeRpcClient } from "./harness.ts";
 
-async function started(options: { abortFallbackMs?: number } = {}) {
+async function started(options: { stopFallbackMs?: number } = {}) {
 	const client = new FakeRpcClient();
 	const subagent = new Subagent(
 		{ prompt: "do the thing", label: "thing" },
-		{ createClient: () => client, abortFallbackMs: options.abortFallbackMs },
+		{ createClient: () => client, stopFallbackMs: options.stopFallbackMs },
 	);
 	await subagent.start();
 	return { client, subagent };
@@ -22,14 +22,14 @@ test("tokens add up across assistant messages instead of keeping the high-water 
 	assert.equal(subagent.tokens, 3_500);
 });
 
-test("the abort fallback does not close a follow-up turn started meanwhile", async () => {
-	const { client, subagent } = await started({ abortFallbackMs: 20 });
+test("the stop fallback does not close a follow-up turn started meanwhile", async () => {
+	const { client, subagent } = await started({ stopFallbackMs: 20 });
 
-	await subagent.abort();
+	await subagent.stop();
 	client.settle(true);
-	assert.equal(subagent.status, "aborted");
+	assert.equal(subagent.status, "stopped");
 
-	// The follow-up opens a new turn while the abort's fallback timer is still armed.
+	// The follow-up opens a new turn while the stop's fallback timer is still armed.
 	await subagent.send("one more thing");
 	await new Promise((resolve) => setTimeout(resolve, 50));
 

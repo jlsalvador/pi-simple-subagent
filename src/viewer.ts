@@ -27,7 +27,7 @@ export interface ViewerResult {
 const STATUS_COLOR = {
 	running: "accent",
 	done: "success",
-	aborted: "warning",
+	stopped: "warning",
 	error: "error",
 } as const;
 
@@ -43,7 +43,7 @@ const LIST_VISIBLE_ROWS = 14;
 const STATUS_ICON = {
 	running: "◉",
 	done: "●",
-	aborted: "◌",
+	stopped: "◌",
 	error: "✗",
 } as const;
 
@@ -389,7 +389,7 @@ export async function openSubagentViewer(
 
 					const s = current();
 					const actions =
-						s.status === "running" ? "a abort · s send" : "s follow-up";
+						s.status === "running" ? "a stop · s send" : "s follow-up";
 					const display = textLines().flatMap((line) => {
 						if (!wrap) return [line];
 						const rows = wrapTextWithAnsi(line, inner);
@@ -527,7 +527,7 @@ export async function openSubagentViewer(
 						} else if (data === "w" || data === "W") {
 							toggleWrap();
 						} else if (data === "a") {
-							if (current().status === "running") void current().abort();
+							if (current().status === "running") void current().stop();
 						} else if (data === "s") {
 							closeWith("send");
 						} else if (data === "d") {

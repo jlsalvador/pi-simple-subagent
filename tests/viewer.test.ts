@@ -188,25 +188,25 @@ test("detail overlay: q closes, s sends, d drops and ← returns to the list", a
 	);
 });
 
-test("detail overlay: 'a' aborts a running agent and nothing else", async () => {
-	let aborts = 0;
-	const onAbort = () => {
-		aborts += 1;
+test("detail overlay: 'a' stops a running agent and nothing else", async () => {
+	let stops = 0;
+	const onStop = () => {
+		stops += 1;
 	};
 
-	const running = await openOverlay([fakeSubagent({ id: "sa-1", onAbort })]);
+	const running = await openOverlay([fakeSubagent({ id: "sa-1", onStop })]);
 	running.component.handleInput("\r");
 	running.component.handleInput("a");
 	await Promise.resolve();
-	assert.equal(aborts, 1);
+	assert.equal(stops, 1);
 
 	const done = await openOverlay([
-		fakeSubagent({ id: "sa-2", status: "done", onAbort }),
+		fakeSubagent({ id: "sa-2", status: "done", onStop }),
 	]);
 	done.component.handleInput("\r");
 	done.component.handleInput("a");
 	await Promise.resolve();
-	assert.equal(aborts, 1);
+	assert.equal(stops, 1);
 });
 
 test("fullscreen: a small terminal is refused and reports why in the body", async () => {

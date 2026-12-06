@@ -25,7 +25,7 @@ export interface PiSubagentConfig {
 	readonly maxRetained: number;
 	/** Admission cap for concurrent subagents. */
 	readonly maxRunning: number;
-	/** Per-turn watchdog: a turn still running after this is aborted. */
+	/** Per-turn watchdog: a turn still running after this is stopped. */
 	readonly timeoutSeconds: number;
 }
 

@@ -268,7 +268,7 @@ test("the notification renderer prints one compact line", () => {
 	assert.match(line, /\[subagent done\] review \(sa-1\) 1m5s · ↕116k/);
 });
 
-test("subagent_stop aborts the running turn by id and keeps the agent", async () => {
+test("subagent_stop stops the running turn by id and keeps the agent", async () => {
 	const client = new FakeRpcClient();
 	const { tool, stopTool, messages, ctx } = boot(client);
 
@@ -291,13 +291,13 @@ test("subagent_stop aborts the running turn by id and keeps the agent", async ()
 	);
 	assert.equal(result.isError, undefined);
 	assert.equal(client.abortCalls, 1);
-	assert.match(text(result), /stopped: the turn was aborted/);
+	assert.match(text(result), /stopped: the turn ended/);
 
-	// The process stays alive, so the settlement still reports it as aborted.
+	// The process stays alive, so the settlement still reports it as stopped.
 	client.settle(true);
 	assert.equal(messages.length, 1);
 	const message = messages[0]?.message as { content: string };
-	assert.match(message.content, /<status>aborted<\/status>/);
+	assert.match(message.content, /<status>stopped<\/status>/);
 });
 
 test("subagent_stop resolves a label and kills the process", async () => {

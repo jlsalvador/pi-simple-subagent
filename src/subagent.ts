@@ -3,7 +3,7 @@
  *
  * Everything the parent needs to inspect a subagent comes from that RPC channel:
  * session events (streamed transcript), `getState()` (model, session file) and
- * commands (abort, steer, prompt).
+ * commands (stop, steer, prompt).
  */
 
 import {
@@ -21,7 +21,7 @@ import {
 	RpcClient,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-/** Default per-turn watchdog: a turn that runs longer is aborted. */
+/** Default per-turn watchdog: a turn that runs longer is stopped. */
 export const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
 /** Keep at most this many subagents alive for inspection. */
 export const MAX_SUBAGENTS = 20;
@@ -29,10 +29,10 @@ export const MAX_SUBAGENTS = 20;
 export const MAX_RUNNING_SUBAGENTS = 8;
 /** Transcript lines kept per subagent; the oldest are dropped past this. */
 export const MAX_TRANSCRIPT_LINES = 4_000;
-/** How long to wait for `agent_settled` after an abort before forcing the status. */
-export const ABORT_FALLBACK_MS = 5_000;
+/** How long to wait for `agent_settled` after a stop before forcing the status. */
+export const STOP_FALLBACK_MS = 5_000;
 
-export type SubagentStatus = "running" | "done" | "aborted" | "error";
+export type SubagentStatus = "running" | "done" | "stopped" | "error";
 
 /** Extension UI request as emitted by Pi in RPC mode (not in JsonAgentSessionEvent). */
 interface UiRequest {
@@ -87,8 +87,8 @@ export interface SubagentDeps {
 		args: string[];
 		env: Record<string, string>;
 	}) => SubagentClient;
-	/** Override for ABORT_FALLBACK_MS. */
-	abortFallbackMs?: number;
+	/** Override for STOP_FALLBACK_MS. */
+	stopFallbackMs?: number;
 	/** Override for MAX_TRANSCRIPT_LINES. */
 	maxTranscriptLines?: number;
 	/**
@@ -96,7 +96,7 @@ export interface SubagentDeps {
 	 * (`pi.appendUsage`): the parent's footer cost then includes what the subagent spent.
 	 */
 	onUsage?: (record: UsageRecord) => void;
-	/** Per-turn watchdog: abort a turn that runs longer than this (0 disables it). */
+	/** Per-turn watchdog: stop a turn that runs longer than this (0 disables it). */
 	turnTimeoutMs?: number;
 }
 
@@ -135,11 +135,11 @@ export class Subagent {
 	private client: SubagentClient | null = null;
 	private unsubscribe: () => void = () => {};
 	private readonly listeners = new Set<() => void>();
-	/** Turn counter: an abort's fallback timer must not close a later turn. */
+	/** Turn counter: a stop's fallback timer must not close a later turn. */
 	private turn = 0;
 	/** Set by dispose(), so the child's exit is expected and not reported as a failure. */
 	private stopping = false;
-	/** Per-turn watchdog: aborts a turn that runs past `turnTimeoutMs`. */
+	/** Per-turn watchdog: stops a turn that runs past `turnTimeoutMs`. */
 	private turnTimer: NodeJS.Timeout | undefined;
 
 	constructor(
@@ -195,18 +195,18 @@ export class Subagent {
 		this.changed();
 	}
 
-	/** Abort the running turn. The process stays alive so it can still be inspected. */
-	async abort(): Promise<void> {
+	/** Stop the running turn. The process stays alive so it can still be inspected. */
+	async stop(): Promise<void> {
 		if (this.status !== "running" || !this.client) return;
 		const turn = this.turn;
-		this.push("(abort requested)");
+		this.push("(stop requested)");
 		await this.client.abort().catch(() => undefined);
 		// If the RPC channel never reports agent_settled, settle anyway — unless a
 		// follow-up turn started in the meantime, which this timer must not close.
-		const delay = this.deps.abortFallbackMs ?? ABORT_FALLBACK_MS;
+		const delay = this.deps.stopFallbackMs ?? STOP_FALLBACK_MS;
 		setTimeout(() => {
 			if (this.turn !== turn) return;
-			this.settle("aborted");
+			this.settle("stopped");
 		}, delay).unref?.();
 	}
 
@@ -323,7 +323,7 @@ export class Subagent {
 				this.record("… compacting context");
 				break;
 			case "agent_settled":
-				this.settle(event.aborted ? "aborted" : "done");
+				this.settle(event.aborted ? "stopped" : "done");
 				break;
 		}
 		this.changed();
@@ -404,7 +404,7 @@ export class Subagent {
 		this.fail(new Error(reason));
 	}
 
-	/** Arm the per-turn watchdog; a turn that overruns is aborted and noted. */
+	/** Arm the per-turn watchdog; a turn that overruns is stopped and noted. */
 	private armTurnTimeout(): void {
 		this.clearTurnTimeout();
 		const ms = this.deps.turnTimeoutMs;
@@ -413,7 +413,7 @@ export class Subagent {
 			this.turnTimer = undefined;
 			if (this.status !== "running") return;
 			this.push(`(timed out after ${formatDuration(ms)})`);
-			void this.abort();
+			void this.stop();
 		}, ms);
 		this.turnTimer.unref?.();
 	}
