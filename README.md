@@ -44,8 +44,9 @@ npm install            # peer packages (@earendil-works/*, typebox) plus dev dep
 pi install .           # register this checkout as a package
 
 node scripts/check-load.mjs                  # extension loads + /subagents registered (no model call)
-npm test                                      # overlay rendering + helper tests (node:test, no model call)
-bunx -p typescript@5 tsc -p tsconfig.json    # typecheck
+npm run check                                 # biome (lint + format)
+npm test                                      # overlay rendering + helper tests (no model call)
+npm run typecheck                             # tsc --noEmit
 ```
 
 ## Model
