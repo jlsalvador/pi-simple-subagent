@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-06
 
 - Terminology: the action is **stop** everywhere (`stop`, `stopped`). The overlay keys now mirror
   `pi-simple-background-tasks`: `d` stop / `d delete` (contextual) and `D` kill, `a` stop all; the
