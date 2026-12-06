@@ -134,6 +134,7 @@ Optional, following the Pi extension-config pattern:
 Unknown keys and invalid values are hard errors. Environment variables override both files:
 `PI_SUBAGENT_SESSION_DIR`, `PI_SUBAGENT_MAX_RETAINED`, `PI_SUBAGENT_MAX_RUNNING`,
 `PI_SUBAGENT_TIMEOUT_SECONDS` (plus `PI_SUBAGENT_MODEL` and `PI_CLI_PATH` above).
+
 ## Deliberate limits
 
 - The child runs with its normal extensions (so built-in/custom providers like `llama.cpp` work and
