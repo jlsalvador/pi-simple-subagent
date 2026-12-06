@@ -631,7 +631,7 @@ function boxBorder(
 	const left = corner === "top" ? "╭" : "╰";
 	const right = corner === "top" ? "╮" : "╯";
 	return theme.fg(
-		"dim",
+		"borderAccent",
 		`${left}${"─".repeat(Math.max(0, width - 2))}${right}`,
 	);
 }

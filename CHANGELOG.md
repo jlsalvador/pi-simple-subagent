@@ -20,6 +20,8 @@
   action disappears once the stop is requested (`stopping…`), `D` is only offered while the turn
   runs, a finished entry offers `d delete`, and `a stop all` shows while anything is running. A
   kill no longer closes the overlay.
+- The overlay frame takes the theme's `borderAccent` token instead of `dim`, so the box is visible in
+  every theme (the side `│` lines stay dim); no hardcoded RGB like the sibling overlay.
 ## [0.1.4]
 
 - Pi 1.8's `pi.appendUsage()` accounts every subagent assistant message in the parent session, so
