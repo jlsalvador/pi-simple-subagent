@@ -235,10 +235,24 @@ export class FakeRpcClient implements SubagentClient {
 	emit(event: unknown): void {
 		this.listener(event as JsonAgentSessionEvent);
 	}
-	assistantMessage(text: string, totalTokens: number): void {
+	assistantMessage(
+		text: string,
+		totalTokens: number,
+		extra: {
+			provider?: string;
+			model?: string;
+			usage?: Record<string, unknown>;
+		} = {},
+	): void {
 		this.emit({
 			type: "message_end",
-			message: { role: "assistant", content: text, usage: { totalTokens } },
+			message: {
+				role: "assistant",
+				provider: extra.provider ?? "prov",
+				model: extra.model ?? "model",
+				content: text,
+				usage: { totalTokens, ...extra.usage },
+			},
 		});
 	}
 	settle(aborted = false): void {

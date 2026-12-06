@@ -96,6 +96,14 @@ export default function subagentExtension(
 	const running = () =>
 		subagents.filter((subagent) => subagent.status === "running").length;
 
+	/**
+	 * Pi 1.8+ records usage that this session's own messages do not carry, so the footer's cost
+	 * and the session stats include what the subagents spent. Older hosts lack the hook.
+	 */
+	const accountUsage: NonNullable<SubagentDeps["onUsage"]> = (record) => {
+		if (typeof pi.appendUsage === "function") pi.appendUsage(record);
+	};
+
 	// Resolved once per cwd and reused: two small config reads per session, not per event.
 	let config: { cwd: string; value: PiSubagentConfig } | undefined;
 	const settings = (ctx: ExtensionContext): PiSubagentConfig => {
@@ -285,7 +293,11 @@ export default function subagentExtension(
 					notifyOnCompletion: params.notifyOnCompletion,
 					triggerOnCompletion: params.triggerOnCompletion,
 				},
-				{ ...deps, turnTimeoutMs: cfg.timeoutSeconds * 1000 },
+				{
+					...deps,
+					onUsage: deps.onUsage ?? accountUsage,
+					turnTimeoutMs: cfg.timeoutSeconds * 1000,
+				},
 			);
 			keep(ctx, subagent);
 			status(ctx);

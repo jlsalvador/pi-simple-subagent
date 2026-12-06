@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import {
 	type JsonAgentSessionEvent,
 	RpcClient,
+	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
 /** Default per-turn watchdog: a turn that runs longer is aborted. */
 export const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
@@ -90,6 +91,11 @@ export interface SubagentDeps {
 	abortFallbackMs?: number;
 	/** Override for MAX_TRANSCRIPT_LINES. */
 	maxTranscriptLines?: number;
+	/**
+	 * Called once per assistant message with the child's usage, so the host can account it
+	 * (`pi.appendUsage`): the parent's footer cost then includes what the subagent spent.
+	 */
+	onUsage?: (record: UsageRecord) => void;
 	/** Per-turn watchdog: abort a turn that runs longer than this (0 disables it). */
 	turnTimeoutMs?: number;
 }
@@ -275,10 +281,25 @@ export class Subagent {
 				if (event.message.role === "assistant") {
 					const text = textOf(event.message);
 					if (text.trim()) this.result = text;
-					// Usage is per message, so the turn total is the sum of its messages.
-					const usage = (event.message as { usage?: { totalTokens?: number } })
-						.usage;
+					// Usage is per message, so the turn total is the sum of its messages, and the
+					// host records each message's usage (pi.appendUsage) so the parent's footer
+					// shows what the subagent spent.
+					const message = event.message as {
+						provider?: string;
+						model?: string;
+						usage?: UsageRecord["usage"];
+					};
+					const usage = message.usage;
 					if (usage?.totalTokens) this.tokens += usage.totalTokens;
+					if (usage && message.provider && message.model) {
+						this.deps.onUsage?.({
+							kind: "subagent",
+							provider: message.provider,
+							model: message.model,
+							usage,
+							note: `${this.id} ${this.label}`,
+						});
+					}
 					this.flush();
 				}
 				break;

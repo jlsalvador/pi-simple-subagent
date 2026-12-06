@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4]
+
+- Pi 1.8's `pi.appendUsage()` accounts every subagent assistant message in the parent session, so
+  the footer's cost and the `/session` per-model breakdown now include what the subagents spent
+  (`kind: "subagent"`, note `<id> <label>`). Hosts older than 1.8 lack the hook and are skipped.
+- `ncu -u`: `@biomejs/biome` `^2.6.10`, `@types/node` `^26.6.11`; `biome.json` migrated to the
+  2.6.10 schema and the README blank line the new formatter wants.
+
 ## [0.1.3]
 
 - New `subagent_stop` tool: the model can cancel a subagent UNIX-style, targeting it by `id`

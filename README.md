@@ -115,6 +115,13 @@ The body carries `id`, `label`, `status`, `duration-seconds`, `tokens`, `session
 result and a guidance line; `details` mirrors the tool result. `/subagents` stays available for
 live inspection while the turn is still running.
 
+## Usage and cost
+
+On Pi 1.8+, every assistant message of a subagent is recorded in this session with
+`pi.appendUsage({ kind: "subagent", provider, model, usage, note: "<id> <label>" })`. The footer's
+cost and the `/session` per-model breakdown therefore include what the subagents spent, while the
+subagent stays a separate session. Older hosts lack the hook and are skipped.
+
 ## Configuration
 
 Optional, following the Pi extension-config pattern:

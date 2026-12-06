@@ -43,6 +43,7 @@ function boot(client?: FakeRpcClient) {
 	const renderers: Array<{ type: string; render: MessageRenderer }> = [];
 	const messages: Array<{ message: unknown; options: unknown }> = [];
 	const statuses: Array<string | undefined> = [];
+	const usages: Array<Record<string, unknown>> = [];
 	const pi = {
 		registerTool: (tool: RegisteredTool) => tools.push(tool),
 		registerCommand: () => {},
@@ -52,6 +53,7 @@ function boot(client?: FakeRpcClient) {
 		on: () => {},
 		sendMessage: (message: unknown, options: unknown) =>
 			messages.push({ message, options }),
+		appendUsage: (record: Record<string, unknown>) => usages.push(record),
 	};
 	const started = subagentExtension(pi as never, {
 		createClient: () => client ?? new FakeRpcClient(),
@@ -74,7 +76,7 @@ function boot(client?: FakeRpcClient) {
 	const stopTool = tools.find((entry) => entry.name === "subagent_stop");
 	assert.ok(tool, "the subagent tool is registered");
 	assert.ok(stopTool, "the subagent_stop tool is registered");
-	return { tool, stopTool, renderers, messages, statuses, ctx };
+	return { tool, stopTool, renderers, messages, statuses, usages, ctx };
 }
 
 const text = (result: { content: Array<{ text: string }> }) =>
@@ -119,6 +121,34 @@ test("the tool returns as soon as the child runs, and the settle notifies", asyn
 		deliverAs: "steer",
 		triggerTurn: true,
 	});
+});
+
+test("the child's usage is recorded in this session, so the footer cost includes it", async () => {
+	const client = new FakeRpcClient();
+	const { tool, usages, ctx } = boot(client);
+
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	const usage = {
+		input: 10,
+		output: 5,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 15,
+		cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 0.3 },
+	};
+	client.assistantMessage("done", 15, {
+		provider: "anthropic",
+		model: "claude-sonnet-4-5",
+		usage,
+	});
+
+	assert.equal(usages.length, 1);
+	const record = usages[0] as Record<string, unknown>;
+	assert.equal(record.kind, "subagent");
+	assert.equal(record.provider, "anthropic");
+	assert.equal(record.model, "claude-sonnet-4-5");
+	assert.deepEqual(record.usage, usage);
+	assert.match(String(record.note), /^sa-\d+ review$/);
 });
 
 test("notifyOnCompletion: false suppresses the notification", async () => {
