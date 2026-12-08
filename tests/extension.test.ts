@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -113,7 +113,15 @@ test("the tool returns as soon as the child runs, and the settle notifies", asyn
 	assert.equal(message.customType, "subagent-notification");
 	assert.equal(message.display, true);
 	assert.match(message.content, /<status>done<\/status>/);
-	assert.match(message.content, /<result>all good<\/result>/);
+	// The answer travels as a path, not as a truncated copy in the parent's context.
+	assert.doesNotMatch(message.content, /<result>/);
+	assert.match(message.content, /<result-chars>8<\/result-chars>/);
+	const resultFile = /<result-file>(.+?)<\/result-file>/.exec(
+		message.content,
+	)?.[1];
+	assert.equal(resultFile, client.sessionFile?.replace(/\.jsonl$/, ".md"));
+	assert.equal(readFileSync(resultFile as string, "utf8"), "all good\n");
+	assert.match(message.content, /read it when you need the content/);
 	assert.match(message.content, /<tokens>1200<\/tokens>/);
 	assert.equal(message.details.status, "done");
 	assert.equal(message.details.label, "review");
@@ -121,6 +129,43 @@ test("the tool returns as soon as the child runs, and the settle notifies", asyn
 		deliverAs: "steer",
 		triggerTurn: true,
 	});
+});
+
+test("the full answer lands in a .md beside the session file, newlines intact", async () => {
+	const client = new FakeRpcClient();
+	const { tool, messages, ctx } = boot(client);
+
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	const answer = "# Review\n\n- one\n- two\n\n```ts\nconst x = 1;\n```";
+	client.assistantMessage(`${answer}\n`, 900);
+	client.settle();
+
+	const sent = messages[0]?.message as { content: string };
+	const body = sent.content;
+	assert.doesNotMatch(body, /<result>/);
+	assert.match(
+		body,
+		new RegExp(`<result-chars>${answer.length}</result-chars>`),
+	);
+	const file = /<result-file>(.+?)<\/result-file>/.exec(body)?.[1];
+	assert.equal(file, client.sessionFile?.replace(/\.jsonl$/, ".md"));
+	// Markdown structure survives: nothing is flattened into a single line.
+	assert.equal(readFileSync(file as string, "utf8"), `${answer}\n`);
+});
+
+test("without a session file the notification falls back to an inline preview", async () => {
+	const client = new FakeRpcClient();
+	client.sessionFile = undefined;
+	const { tool, messages, ctx } = boot(client);
+
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	client.assistantMessage("all good", 10);
+	client.settle();
+
+	const sent = messages[0]?.message as { content: string };
+	const body = sent.content;
+	assert.doesNotMatch(body, /<result-file>/);
+	assert.match(body, /<result>all good<\/result>/);
 });
 
 test("the child's usage is recorded in this session, so the footer cost includes it", async () => {

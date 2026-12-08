@@ -11,9 +11,10 @@ client), and everything the UI shows comes from that channel.
   `signal: "stop"` stops the running turn and keeps the process alive for inspection,
   `signal: "kill"` terminates it and keeps the entry listed (also freeing a `maxRunning` slot).
 - **`/subagents`** (`Ctrl+Alt+A`): pick a subagent to open an overlay with its live transcript,
-  status, model, tokens and session path. The footer follows the selection, like the sibling
-  `pi-simple-background-tasks` overlay: `s` send / follow-up, `d` stop while the turn runs (hidden
-  once the stop is requested) and `d` delete for `done`, `stopped` or `killed` entries, `D` kill
+  status, model, tokens and session path. The list runs newest first (the most recent turn is the
+  top row) while the selection follows its agent, not the row. The footer follows the selection, like
+  the sibling `pi-simple-background-tasks` overlay: `s` send / follow-up, `d` stop while the turn runs
+  (hidden once the stop is requested) and `d` delete for `done`, `stopped` or `killed` entries, `D` kill
   while the turn runs, `a` stop all running agents, `q`/`x` close, `w` wrap, `f` fullscreen, and
   `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`g`/`G` scroll.
 
@@ -72,7 +73,8 @@ Every subagent writes its own session under `~/.pi/agent/subagent-sessions/` (ov
 When a turn ends the process stays alive so it can still be inspected; it is closed on Pi shutdown,
 when the retention limit (`maxRetained`, 20 by default) evicts it, or with `d` in `/subagents`.
 `/reload` fires `session_shutdown`, so it stops every child and the list starts empty again: the
-extension keeps no state on disk.
+extension keeps no state on disk. The only thing it writes is the final answer of each turn, as a
+`.md` next to that session file (see [Completion notifications](#completion-notifications)).
 
 Consumed from RPC:
 
@@ -117,9 +119,34 @@ control delivery:
 | `true`               | `false`               | notification is passive (shown) |
 | `false`              | —                     | nothing is delivered            |
 
-The body carries `id`, `label`, `status`, `duration-seconds`, `tokens`, `session-file`, the
-result and a guidance line; `details` mirrors the tool result. `/subagents` stays available for
-live inspection while the turn is still running.
+The body carries `id`, `label`, `status`, `duration-seconds`, `tokens`, `session-file`, a pointer
+to the answer and a guidance line; `details` mirrors the tool result. `/subagents` stays available
+for live inspection while the turn is still running.
+
+**The answer is not pasted into the notification.** A turn's final answer is written as a sibling
+`.md` of the child's session file (same name, `.md` extension), newlines and markdown intact, and the
+body reports `<result-file>` plus `<result-chars>`:
+
+```xml
+<subagent-notification>
+  <id>sa-3</id>
+  <label>review</label>
+  <status>done</status>
+  <duration-seconds>12.4</duration-seconds>
+  <tokens>8000</tokens>
+  <session-file>~/.pi/agent/subagent-sessions/2026-…_<uuid>.jsonl</session-file>
+  <result-file>~/.pi/agent/subagent-sessions/2026-…_<uuid>.md</result-file>
+  <result-chars>18422</result-chars>
+  <guidance>… The full answer is in <result-file>: read it when you need the content.</guidance>
+</subagent-notification>
+```
+
+So a cheap answer costs no extra tokens at all, and a long one costs a single `read` of a clean
+markdown file instead of a truncated copy in every notification. A follow-up turn that answers
+overwrites that file, so it always holds the latest answer; a turn that produces none reports no file
+(the previous one stays on disk, unreferenced) and the body says `(no output)`. When the child reports
+no session file (or the write fails) the notification falls back to an inline `<result>` preview
+instead of losing the answer.
 
 ## Usage and cost
 

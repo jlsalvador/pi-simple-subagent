@@ -60,9 +60,10 @@ test("list overlay: counts in the header, gaps around the body, footer last", as
 	assert.ok(isBlankRow(rows[2] ?? ""));
 	const body = bodyRows(rows);
 	assert.equal(body.length, 2);
-	assert.ok(body[0]?.startsWith("› sa-7 · ● done · review parser · "));
-	assert.ok(body[0]?.endsWith(" · ↕12k · prov/model"));
-	assert.ok(body[1]?.startsWith("  sa-8 · ◉ running · run tests"));
+	// Newest first: sa-8 closes the list, while the selection keeps pointing at sa-7.
+	assert.ok(body[0]?.startsWith("  sa-8 · ◉ running · run tests"));
+	assert.ok(body[1]?.startsWith("› sa-7 · ● done · review parser · "));
+	assert.ok(body[1]?.endsWith(" · ↕12k · prov/model"));
 	// The footer is contextual and may wrap, so read it as a block up to the bottom border.
 	const footer = rows
 		.slice(footerStart(rows), rows.length - 1)
@@ -107,9 +108,34 @@ test("list overlay: scrolling keeps the selection inside the visible window", as
 
 	const body = bodyRows(renderRows(overlay.component, WIDTH));
 	assert.equal(body.length, 14);
-	assert.ok(body[0]?.includes("sa-2"));
+	// Newest first: the window ends on the oldest agent, which is the one still selected.
+	assert.ok(body[0]?.includes("sa-14"));
 	assert.ok(body[13]?.startsWith("›"));
-	assert.ok(body[13]?.includes("sa-15"));
+	assert.match(body[13] ?? "", /› sa-1 ·/);
+});
+
+test("list overlay: the newest subagent leads, the selection follows its agent", async () => {
+	const agents = [
+		fakeSubagent({ id: "sa-1", status: "done" }),
+		fakeSubagent({ id: "sa-2", status: "done" }),
+		fakeSubagent({ id: "sa-3", label: "newest", status: "running" }),
+	];
+	// Start on the oldest: the row order must not drag the selection with it.
+	const overlay = await openOverlay(agents, 0);
+	const body = bodyRows(renderRows(overlay.component, WIDTH));
+
+	assert.deepEqual(
+		body.map((row) => /sa-\d/.exec(row)?.[0]),
+		["sa-3", "sa-2", "sa-1"],
+	);
+	assert.ok(
+		body[2]?.startsWith("› sa-1"),
+		"sa-1 stays selected on the last row",
+	);
+
+	// The action reports the agent's index, not its row.
+	overlay.component.handleInput("q");
+	assert.deepEqual(overlay.result, { action: "close", index: 0 });
 });
 
 test("detail overlay: header, gap, transcript tail, gap and footer", async () => {

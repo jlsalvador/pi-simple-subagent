@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+- The completion notification no longer carries a truncated copy of the answer. Each turn writes its
+  final answer as a `.md` beside the child's session file (same name, `.md` extension), newlines and
+  markdown intact, and the body reports `<result-file>` and `<result-chars>` instead of `<result>`: the
+  parent reads the file only when it needs the content, so short answers cost nothing extra and long
+  ones are no longer amputated mid-sentence. A follow-up turn that answers overwrites the file, so it
+  always holds the latest answer; with no session file (or a failed write) the notification falls back
+  to the old inline preview.
+- Fixed a stale-answer leak: the result was kept across turns, so a follow-up that was killed, stopped
+  or refused without a complete assistant message reported the **previous** turn's answer as its own.
+  The answer (and its file) now belongs to the turn, and a prompt rejected before the turn starts still
+  keeps the answer it never replaced.
+- `/subagents` lists the newest subagent first. The shared list stays append-ordered, so eviction still
+  drops the oldest entry; only the rows are reversed, and the selection follows its agent (actions and
+  the reopened list keep referring to the agent, not to a row number).
+
 ## [0.2.0] - 2026-12-06
 
 - Terminology: the action is **stop** everywhere (`stop`, `stopped`). The overlay keys now mirror

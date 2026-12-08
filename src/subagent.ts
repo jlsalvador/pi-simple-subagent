@@ -12,6 +12,7 @@ import {
 	openSync,
 	readFileSync,
 	readSync,
+	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -125,12 +126,17 @@ export class Subagent {
 	status: SubagentStatus = "running";
 	/** A stop is in flight: the turn still runs, but asking again is pointless (the UI hides it). */
 	stopPending = false;
-	/** Final answer of the last assistant turn. */
+	/** Final answer of the current turn; cleared when a new turn starts. */
 	result = "";
 	error?: string;
 	model = "";
 	tokens = 0;
 	sessionFile?: string;
+	/**
+	 * The final answer written next to the child's session file, so the parent can read it
+	 * whole instead of receiving a truncated copy in the notification.
+	 */
+	resultFile?: string;
 	durationMs = 0;
 	readonly notifyOnCompletion: boolean;
 	readonly triggerOnCompletion: boolean;
@@ -232,11 +238,19 @@ export class Subagent {
 			return;
 		}
 
-		const before = { status: this.status, error: this.error };
+		const before = {
+			status: this.status,
+			error: this.error,
+			result: this.result,
+			resultFile: this.resultFile,
+		};
 		this.turn += 1;
 		this.status = "running";
 		this.stopPending = false;
 		this.error = undefined;
+		// The turn owns its answer: a previous one must never pass for what it produced.
+		this.result = "";
+		this.resultFile = undefined;
 		try {
 			const disposition = await client.prompt(text);
 			// An extension consumed the prompt: no turn started, nothing to wait for.
@@ -246,6 +260,9 @@ export class Subagent {
 			// Do not leave a phantom running turn behind when the prompt was rejected.
 			this.status = before.status;
 			this.error = before.error;
+			// No turn started, so the answer it never replaced is still the entry's answer.
+			this.result = before.result;
+			this.resultFile = before.resultFile;
 			this.push(
 				`✗ ${oneLine(error instanceof Error ? error.message : String(error), 200)}`,
 			);
@@ -389,6 +406,7 @@ export class Subagent {
 		if (this.status !== "running") return;
 		this.clearTurnTimeout();
 		this.flush();
+		this.writeResult();
 		this.status = status;
 		this.stopPending = false;
 		this.durationMs = Date.now() - this.startedAt;
@@ -396,6 +414,27 @@ export class Subagent {
 			`■ ${status} in ${(this.durationMs / 1000).toFixed(1)}s${this.tokens ? ` · ${formatTokens(this.tokens)} tok` : ""}`,
 		);
 		this.changed();
+	}
+
+	/**
+	 * Persist the final answer as a sibling `.md` of the child's session file. The
+	 * notification then carries a path and a length, not a truncated copy: the parent reads
+	 * it only when it needs the content. A turn that answers overwrites the file, so it always
+	 * holds the latest answer; a turn that produces none writes nothing and reports no file
+	 * (the previous one stays on disk, unreferenced). Without a session file (or with a failed
+	 * write) the notification falls back to an inline preview.
+	 */
+	private writeResult(): void {
+		const session = this.sessionFile;
+		const answer = this.result.trim();
+		if (!session || !answer) return;
+		const file = `${session.replace(/\.jsonl$/i, "")}.md`;
+		try {
+			writeFileSync(file, `${answer}\n`, "utf8");
+			this.resultFile = file;
+		} catch {
+			// Keep the inline fallback rather than losing the answer over a failed write.
+		}
 	}
 
 	/** Mark the subagent as failed before it ever settled (spawn errors, crashes). */

@@ -1,4 +1,7 @@
 /** Fake Pi TUI, theme and context, so the overlay renders headlessly in tests. */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
 	Subagent,
@@ -185,6 +188,11 @@ export class FakeRpcClient implements SubagentClient {
 	startError: Error | undefined;
 	steerCalls: string[] = [];
 	abortCalls = 0;
+	/** Socket-free temp session, so the result file is written inside a throwaway directory. */
+	sessionFile: string | undefined = join(
+		mkdtempSync(join(tmpdir(), "pi-subagent-session-")),
+		"session.jsonl",
+	);
 	exitHandler:
 		| ((code: number | null, signal: string | null) => void)
 		| undefined;
@@ -217,7 +225,7 @@ export class FakeRpcClient implements SubagentClient {
 		model?: { provider: string; id: string };
 	}> {
 		return {
-			sessionFile: "/tmp/session.jsonl",
+			sessionFile: this.sessionFile,
 			model: { provider: "prov", id: "model" },
 		};
 	}

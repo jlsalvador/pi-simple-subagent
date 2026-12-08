@@ -88,7 +88,17 @@ export async function openSubagentViewer(
 	let currentHandle: OverlayHandle | null = null;
 	return ctx.ui.custom<ViewerResult>(
 		(tui, theme, _keybindings, done) => {
-			let index = Math.max(0, Math.min(initialIndex, subagents.length - 1));
+			// Newest first: rows count backwards through the shared list, which stays
+			// append-ordered because the extension evicts the oldest entry from its front.
+			const rowAt = (row: number): Subagent | undefined =>
+				subagents[subagents.length - 1 - row];
+			const rowOf = (agentIndex: number): number =>
+				subagents.length - 1 - agentIndex;
+			// `index` is a list row; `ViewerResult.index` is an index into `subagents`.
+			let index = Math.max(
+				0,
+				Math.min(rowOf(initialIndex), subagents.length - 1),
+			);
 			let mode: "list" | "detail" = "list";
 			let listTop = 0;
 			let listHeight = 3;
@@ -169,7 +179,7 @@ export async function openSubagentViewer(
 
 			// Undefined only while the list is empty, which keeps the overlay on the list view.
 			const current = (): Subagent | undefined =>
-				subagents[Math.min(index, subagents.length - 1)];
+				rowAt(Math.min(index, subagents.length - 1));
 
 			const textLines = () => {
 				const s = current();
@@ -240,7 +250,7 @@ export async function openSubagentViewer(
 			const closeWith = (action: ViewerAction) => {
 				currentHandle?.hide();
 				currentHandle = null;
-				done({ action, index });
+				done({ action, index: Math.max(0, rowOf(index)) });
 			};
 
 			/**
@@ -390,7 +400,8 @@ export async function openSubagentViewer(
 							i < Math.min(subagents.length, listTop + listHeight);
 							i++
 						) {
-							const agent = subagents[i];
+							const agent = rowAt(i);
+							if (!agent) break;
 							const selected = i === index;
 							const plain = (text: string) =>
 								selected ? text : theme.fg("dim", text);

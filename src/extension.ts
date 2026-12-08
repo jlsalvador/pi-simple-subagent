@@ -135,6 +135,13 @@ export default function subagentExtension(
 	const notifyCompletion = (subagent: Subagent) => {
 		if (!subagent.notifyOnCompletion) return;
 		const status = subagent.status;
+		const resultFile = subagent.resultFile;
+		// With a file, the answer is a path: the parent reads it only when it needs the content.
+		const guidance =
+			"The turn is over and this result is final. Do not call the subagent tool or /subagents to re-check." +
+			(resultFile
+				? " The full answer is in <result-file>: read it when you need the content."
+				: "");
 		const body = [
 			"<subagent-notification>",
 			`  <id>${subagent.id}</id>`,
@@ -146,12 +153,19 @@ export default function subagentExtension(
 			subagent.sessionFile
 				? `  <session-file>${escapeXml(subagent.sessionFile)}</session-file>`
 				: "",
-			`  <result>${escapeXml(
-				oneLine(subagent.result, 4_000) || "(no output)",
-			)}</result>`,
-			`  <guidance>${escapeXml(
-				"The turn is over and this result is final. Do not call the subagent tool or /subagents to re-check.",
-			)}</guidance>`,
+			// The whole answer lives on disk next to the session file: the parent reads it when
+			// it needs the content, instead of carrying a truncated copy in every notification.
+			resultFile ? `  <result-file>${escapeXml(resultFile)}</result-file>` : "",
+			subagent.result
+				? `  <result-chars>${subagent.result.trim().length}</result-chars>`
+				: "",
+			// Inline preview only when there is no file to read (no session file, failed write).
+			resultFile
+				? ""
+				: `  <result>${escapeXml(
+						oneLine(subagent.result, 4_000) || "(no output)",
+					)}</result>`,
+			`  <guidance>${escapeXml(guidance)}</guidance>`,
 			"</subagent-notification>",
 		]
 			.filter(Boolean)

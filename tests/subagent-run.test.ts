@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Subagent } from "../src/subagent.ts";
 import { FakeRpcClient } from "./harness.ts";
@@ -21,6 +22,22 @@ test("tokens add up across assistant messages instead of keeping the high-water 
 
 	assert.equal(subagent.tokens, 3_500);
 });
+test("the answer is written beside the session file, and a follow-up overwrites it", async () => {
+	const { client, subagent } = await started();
+	const file = `${client.sessionFile?.replace(/\.jsonl$/, "")}.md`;
+
+	client.assistantMessage("first answer", 10);
+	client.settle();
+	assert.equal(subagent.resultFile, file);
+	assert.equal(readFileSync(file, "utf8"), "first answer\n");
+
+	await subagent.send("again");
+	client.assistantMessage("second answer", 10);
+	client.settle();
+	// One file per subagent: it always holds the latest answer, never a stale copy.
+	assert.equal(subagent.resultFile, file);
+	assert.equal(readFileSync(file, "utf8"), "second answer\n");
+});
 
 test("the stop fallback does not close a follow-up turn started meanwhile", async () => {
 	const { client, subagent } = await started({ stopFallbackMs: 20 });
@@ -37,15 +54,43 @@ test("the stop fallback does not close a follow-up turn started meanwhile", asyn
 	assert.equal(subagent.status, "running");
 });
 
+test("a follow-up that never answers does not inherit the previous answer", async () => {
+	const { client, subagent } = await started();
+
+	client.assistantMessage("first answer", 10);
+	client.settle();
+	assert.equal(subagent.result, "first answer");
+	const file = subagent.resultFile;
+	assert.ok(file);
+
+	// The new turn owns its answer: the old one is not carried over while it runs.
+	await subagent.send("second");
+	assert.equal(subagent.result, "");
+	assert.equal(subagent.resultFile, undefined);
+
+	// Killed without a single complete assistant message: nothing to report, no stale file.
+	await subagent.kill();
+	assert.equal(subagent.status, "killed");
+	assert.equal(subagent.result, "");
+	assert.equal(subagent.resultFile, undefined);
+	// The previous answer is still the file's content, but nothing points at it any more.
+	assert.equal(readFileSync(file as string, "utf8"), "first answer\n");
+});
+
 test("a rejected follow-up rolls the status back instead of leaving a phantom turn", async () => {
 	const { client, subagent } = await started();
+	client.assistantMessage("first answer", 10);
 	client.settle();
 	assert.equal(subagent.status, "done");
+	const file = subagent.resultFile;
 
 	client.promptError = new Error("channel closed");
 	await assert.rejects(() => subagent.send("again"), /channel closed/);
 
 	assert.equal(subagent.status, "done");
+	// No turn started, so the entry keeps the answer it never replaced.
+	assert.equal(subagent.result, "first answer");
+	assert.equal(subagent.resultFile, file);
 	assert.ok(subagent.lines.some((line) => line.includes("channel closed")));
 });
 
