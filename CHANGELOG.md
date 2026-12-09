@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-09
 
 - `/subagents` follows the session while it stays open: a subagent started after the modal was opened
   now appears in the list (and a dropped one disappears), instead of the rows staying frozen at what the

@@ -30,7 +30,7 @@ maintained on [GitHub](https://github.com/jlsalvador/pi-simple-subagent).
 pi install npm:pi-simple-subagent
 
 # or straight from the repository, pinned to a tag
-pi install git:github.com/jlsalvador/pi-simple-subagent@v0.1.4
+pi install git:github.com/jlsalvador/pi-simple-subagent@v0.3.0
 
 # try it for one invocation without adding it to settings
 pi -e npm:pi-simple-subagent
