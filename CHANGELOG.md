@@ -8,6 +8,9 @@
 - The detail header reads like a list row — `sa-3 · ◉ running · label · 5.0s · ↕12k · model`, with the
   id dimmed — instead of leading with the icon and splitting it from the status. The plain-text
   transcript of the non-TUI modes uses the same field order (id, status, label, duration, model, path).
+- The empty list no longer opens with a blank row: that gap separates the body from the header, and an
+  empty list has no header, so the "No subagents in this session yet." message now sits right under the
+  top border.
 - The completion notification no longer carries a truncated copy of the answer. Each turn writes its
   final answer as a `.md` beside the child's session file (same name, `.md` extension), newlines and
   markdown intact, and the body reports `<result-file>` and `<result-chars>` instead of `<result>`: the

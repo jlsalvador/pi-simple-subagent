@@ -15,18 +15,18 @@ import {
 
 const WIDTH = 72;
 
-test("empty overlay: message, gap and footer with fullscreen, no title row", async () => {
+test("empty overlay: message, gap and footer, with no title row and no gap above", async () => {
 	const { component } = await openOverlay([]);
 	const rows = renderRows(component, WIDTH);
 
-	// top border, gap, message, gap, footer, bottom border.
-	assert.equal(rows.length, 6);
+	// top border, message, gap, footer, bottom border. The gap above the body belongs to the
+	// header, and an empty list has none: the message sits right under the top border.
+	assert.equal(rows.length, 5);
 	assert.match(rows[0] ?? "", /^╭─+╮$/);
-	assert.ok(isBlankRow(rows[1] ?? ""));
-	assert.equal(content(rows[2] ?? ""), " No subagents in this session yet.");
-	assert.ok(isBlankRow(rows[3] ?? ""));
-	assert.equal(content(rows[4] ?? ""), " f fullscreen · q/x close");
-	assert.match(rows[5] ?? "", /^╰─+╯$/);
+	assert.equal(content(rows[1] ?? ""), " No subagents in this session yet.");
+	assert.ok(isBlankRow(rows[2] ?? ""));
+	assert.equal(content(rows[3] ?? ""), " f fullscreen · q/x close");
+	assert.match(rows[4] ?? "", /^╰─+╯$/);
 });
 
 test("empty overlay: every row spans the requested width", async () => {

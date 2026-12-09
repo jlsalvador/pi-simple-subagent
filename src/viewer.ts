@@ -484,8 +484,9 @@ export async function openSubagentViewer(
 						cachedWidth = width;
 						cachedLines = [
 							boxBorder(width, theme, "top"),
-							...(header ? [header] : []),
-							boxLine("", contentWidth, theme),
+							// The gap is the header's: with no agents there is no header to separate,
+							// so the empty message sits right under the top border.
+							...(header ? [header, boxLine("", contentWidth, theme)] : []),
 							...body,
 							boxLine("", contentWidth, theme),
 							...footerLines.map((line) =>
