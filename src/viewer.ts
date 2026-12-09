@@ -29,6 +29,15 @@ export interface ViewerResult {
 	index: number;
 }
 
+/** What the viewer needs from the extension beyond the shared list itself. */
+export interface ViewerOptions {
+	/**
+	 * Subscribe to changes of the shared list — a subagent added or removed while the overlay is
+	 * open — and return the unsubscribe. Without it the overlay only follows agents it saw at open.
+	 */
+	onListChange?: (listener: () => void) => () => void;
+}
+
 const STATUS_COLOR = {
 	running: "accent",
 	done: "success",
@@ -64,13 +73,15 @@ const isDeletable = (status: SubagentStatus): boolean =>
 
 /**
  * Show the transcript and resolve with the action chosen by the user.
- * `subagents` is the shared live list; `initialIndex` is the agent to start on.
+ * `subagents` is the shared live list; `initialIndex` is the agent to start on. The list can grow
+ * or shrink while the overlay is open: `options.onListChange` is what tells the viewer so.
  * In non-TUI modes (RPC/JSON/print) falls back to a text notification.
  */
 export async function openSubagentViewer(
 	ctx: ExtensionContext | ExtensionCommandContext,
 	subagents: Subagent[],
 	initialIndex: number,
+	options: ViewerOptions = {},
 ): Promise<ViewerResult> {
 	if (subagents.length === 0 && ctx.mode !== "tui") {
 		ctx.ui.notify("No subagents in this session yet.", "info");
@@ -169,18 +180,49 @@ export async function openSubagentViewer(
 				}, 50);
 				renderTimer.unref?.();
 			};
-			// Every agent is watched so the list rows stay live while any view is open.
-			const unsubscribes: (() => void)[] = subagents.map((agent) =>
-				agent.subscribe(() => {
-					invalidate();
-					scheduleRender();
-				}),
-			);
+			// Every agent is watched so the list rows stay live while any view is open. The set is
+			// not fixed at open time: the parent can start or drop subagents meanwhile.
+			const subscriptions = new Map<Subagent, () => void>();
+			const watchAgent = (agent: Subagent) => {
+				if (subscriptions.has(agent)) return;
+				subscriptions.set(
+					agent,
+					agent.subscribe(() => {
+						invalidate();
+						scheduleRender();
+					}),
+				);
+			};
+			const watchAll = () => {
+				for (const agent of subagents) watchAgent(agent);
+				for (const [agent, unsubscribe] of subscriptions) {
+					if (subagents.includes(agent)) continue;
+					unsubscribe();
+					subscriptions.delete(agent);
+				}
+			};
+			watchAll();
 
 			// Undefined only while the list is empty, which keeps the overlay on the list view.
 			const current = (): Subagent | undefined =>
 				rowAt(Math.min(index, subagents.length - 1));
 
+			// The selection belongs to an agent, not to a row: a new subagent shifts every row down,
+			// because rows count backwards from the newest entry.
+			let anchor: Subagent | undefined = rowAt(index);
+			const select = (row: number) => {
+				index = row;
+				anchor = rowAt(row);
+			};
+			const stopWatchingList = options.onListChange?.(() => {
+				watchAll();
+				const at = anchor ? subagents.indexOf(anchor) : -1;
+				const last = subagents.length - 1;
+				if (at >= 0) select(rowOf(at));
+				else select(Math.max(0, Math.min(index, last)));
+				invalidate();
+				scheduleRender();
+			});
 			const textLines = () => {
 				const s = current();
 				if (!s) return [];
@@ -197,7 +239,7 @@ export async function openSubagentViewer(
 			};
 
 			const listScrollBy = (delta: number) => {
-				index = Math.max(0, Math.min(subagents.length - 1, index + delta));
+				select(Math.max(0, Math.min(subagents.length - 1, index + delta)));
 				invalidate();
 				tui.requestRender();
 			};
@@ -626,8 +668,9 @@ export async function openSubagentViewer(
 				dispose: () => {
 					if (renderTimer) clearTimeout(renderTimer);
 					renderTimer = undefined;
-					for (const unsubscribe of unsubscribes) unsubscribe();
-					unsubscribes.length = 0;
+					stopWatchingList?.();
+					for (const unsubscribe of subscriptions.values()) unsubscribe();
+					subscriptions.clear();
 				},
 			};
 			return component;
@@ -678,8 +721,8 @@ function tokenBadge(tokens: number): string {
 function headerLine(subagent: Subagent, theme: Theme): string {
 	const color = STATUS_COLOR[subagent.status];
 	const parts = [
-		theme.fg(color, `${STATUS_ICON[subagent.status]} ${subagent.id}`),
-		theme.fg(color, subagent.status),
+		theme.fg("dim", subagent.id),
+		theme.fg(color, `${STATUS_ICON[subagent.status]} ${subagent.status}`),
 		subagent.label,
 	];
 	const duration =
@@ -705,9 +748,10 @@ function headerPlain(subagent: Subagent): string {
 		subagent.status === "running"
 			? Date.now() - subagent.startedAt
 			: subagent.durationMs;
-	const bits = [`${subagent.id} ${subagent.status}`, subagent.label];
-	if (subagent.model) bits.push(subagent.model);
+	// Same field order as the overlay header, minus the icon, the colour and the token badge.
+	const bits = [subagent.id, subagent.status, subagent.label];
 	if (duration > 0) bits.push(formatDuration(duration));
+	if (subagent.model) bits.push(subagent.model);
 	if (subagent.sessionFile) bits.push(subagent.sessionFile);
 	return bits.join(" · ");
 }

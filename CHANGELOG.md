@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- `/subagents` follows the session while it stays open: a subagent started after the modal was opened
+  now appears in the list (and a dropped one disappears), instead of the rows staying frozen at what the
+  overlay saw when it opened. It also opens on the newest agent, which is the row the list leads with.
+- The detail header reads like a list row — `sa-3 · ◉ running · label · 5.0s · ↕12k · model`, with the
+  id dimmed — instead of leading with the icon and splitting it from the status. The plain-text
+  transcript of the non-TUI modes uses the same field order (id, status, label, duration, model, path).
 - The completion notification no longer carries a truncated copy of the answer. Each turn writes its
   final answer as a `.md` beside the child's session file (same name, `.md` extension), newlines and
   markdown intact, and the body reports `<result-file>` and `<result-chars>` instead of `<result>`: the

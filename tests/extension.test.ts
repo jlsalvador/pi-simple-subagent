@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import subagentExtension from "../src/extension.ts";
-import { FakeRpcClient } from "./harness.ts";
+import {
+	bodyRows,
+	FakeRpcClient,
+	fakeTui,
+	renderRows,
+	type TestComponent,
+} from "./harness.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -38,15 +44,20 @@ interface RegisteredTool {
 	}>;
 }
 
+interface RegisteredCommand {
+	handler: (args: string, ctx: unknown) => Promise<void> | void;
+}
 function boot(client?: FakeRpcClient) {
 	const tools: RegisteredTool[] = [];
+	const commands = new Map<string, RegisteredCommand>();
 	const renderers: Array<{ type: string; render: MessageRenderer }> = [];
 	const messages: Array<{ message: unknown; options: unknown }> = [];
 	const statuses: Array<string | undefined> = [];
 	const usages: Array<Record<string, unknown>> = [];
 	const pi = {
 		registerTool: (tool: RegisteredTool) => tools.push(tool),
-		registerCommand: () => {},
+		registerCommand: (name: string, definition: RegisteredCommand) =>
+			commands.set(name, definition),
 		registerShortcut: () => {},
 		registerMessageRenderer: (type: string, render: MessageRenderer) =>
 			renderers.push({ type, render }),
@@ -76,7 +87,16 @@ function boot(client?: FakeRpcClient) {
 	const stopTool = tools.find((entry) => entry.name === "subagent_stop");
 	assert.ok(tool, "the subagent tool is registered");
 	assert.ok(stopTool, "the subagent_stop tool is registered");
-	return { tool, stopTool, renderers, messages, statuses, usages, ctx };
+	return {
+		tool,
+		stopTool,
+		commands,
+		renderers,
+		messages,
+		statuses,
+		usages,
+		ctx,
+	};
 }
 
 const text = (result: { content: Array<{ text: string }> }) =>
@@ -240,6 +260,52 @@ test("the footer follows a settlement that happens outside a tool call", async (
 
 	client.settle();
 	assert.equal(statuses.at(-1), undefined);
+});
+
+test("/subagents: a subagent started while the modal is open joins the list", async () => {
+	const client = new FakeRpcClient();
+	const { tool, commands, ctx } = boot(client);
+
+	// Open the modal through the real command handler, with a fake TUI behind it: `custom` hands
+	// the overlay a `done` callback, so the handler stays pending until the overlay closes.
+	const { tui, theme } = fakeTui();
+	let component: TestComponent | undefined;
+	const viewerCtx = {
+		...ctx,
+		ui: {
+			...ctx.ui,
+			custom: (
+				factory: (
+					tui: unknown,
+					theme: unknown,
+					keybindings: unknown,
+					done: (value: unknown) => void,
+				) => unknown,
+			) =>
+				new Promise((resolve) => {
+					component = factory(tui, theme, {}, resolve) as TestComponent;
+				}),
+		},
+	};
+	const command = commands.get("subagents");
+	assert.ok(command, "the /subagents command is registered");
+	const opened = command.handler("", viewerCtx);
+	await Promise.resolve();
+
+	// Nothing to list yet: the overlay shows the empty state.
+	const before = bodyRows(renderRows(component as TestComponent, 72));
+	assert.equal(before.filter((row) => /sa-\d/.test(row)).length, 0);
+
+	// The parent starts a subagent while the modal stays open: the rows must not stay frozen.
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	const body = bodyRows(renderRows(component as TestComponent, 72));
+	assert.equal(body.length, 1, body.join("\n"));
+	// The new agent is listed (and selected: it is the only row and the newest).
+	assert.match(body[0] ?? "", /sa-\d+ · ◉ running · review/);
+	assert.ok((body[0] ?? "").includes("›"), body[0]);
+
+	(component as TestComponent).handleInput("q");
+	await opened;
 });
 
 test("the spawn is refused once maxRunning is reached", async () => {

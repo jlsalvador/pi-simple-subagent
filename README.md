@@ -11,9 +11,11 @@ client), and everything the UI shows comes from that channel.
   `signal: "stop"` stops the running turn and keeps the process alive for inspection,
   `signal: "kill"` terminates it and keeps the entry listed (also freeing a `maxRunning` slot).
 - **`/subagents`** (`Ctrl+Alt+A`): pick a subagent to open an overlay with its live transcript,
-  status, model, tokens and session path. The list runs newest first (the most recent turn is the
-  top row) while the selection follows its agent, not the row. The footer follows the selection, like
-  the sibling `pi-simple-background-tasks` overlay: `s` send / follow-up, `d` stop while the turn runs
+  status, model, tokens and session path. It opens on the newest agent, and the list runs newest
+  first (the most recent turn is the top row) while the selection follows its agent, not the row. The
+  rows are live: a subagent started or dropped while the modal is open shows up or disappears at once.
+  The footer follows the selection, like the sibling `pi-simple-background-tasks` overlay: `s` send /
+  follow-up, `d` stop while the turn runs
   (hidden once the stop is requested) and `d` delete for `done`, `stopped` or `killed` entries, `D` kill
   while the turn runs, `a` stop all running agents, `q`/`x` close, `w` wrap, `f` fullscreen, and
   `↑↓`/`j`/`k`/`PgUp`/`PgDn`/`g`/`G` scroll.

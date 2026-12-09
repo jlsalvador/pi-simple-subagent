@@ -72,6 +72,38 @@ export interface Overlay {
 	readonly renders: number;
 	/** Options handed to `tui.showOverlay`, one entry per (re)presentation. */
 	readonly overlayOptions: unknown[];
+	/** Fire the list subscription, as the extension does when an agent is added or dropped. */
+	readonly listChanged: () => void;
+	/** How many list subscriptions the overlay still holds (dispose must leave zero). */
+	readonly listWatchers: number;
+}
+
+/**
+ * Fake TUI and theme for the overlay: `fg` returns the text unchanged, so rendered rows stay
+ * comparable, and every redraw/overlay call is reported to the caller.
+ */
+export function fakeTui(
+	options: { rows?: number; columns?: number } = {},
+	onRender: () => void = () => {},
+	onOverlay: (overlayOptions: unknown) => void = () => {},
+) {
+	return {
+		tui: {
+			terminal: {
+				rows: options.rows ?? 24,
+				columns: options.columns ?? 120,
+			},
+			requestRender: () => onRender(),
+			showOverlay: (_component: unknown, overlayOptions: unknown) => {
+				onOverlay(overlayOptions);
+				return { hide: () => {} };
+			},
+		},
+		theme: {
+			fg: (_color: string, text: string) => text,
+			bg: (_color: string, text: string) => text,
+		},
+	};
 }
 
 /** Open the real overlay against a fake TUI and hand back its component. */
@@ -85,24 +117,13 @@ export async function openOverlay(
 		renders: 0,
 		overlayOptions: [] as unknown[],
 	};
-	const tui = {
-		terminal: {
-			rows: options.rows ?? 24,
-			columns: options.columns ?? 120,
-		},
-		requestRender: () => {
+	const { tui, theme } = fakeTui(
+		options,
+		() => {
 			state.renders += 1;
 		},
-		showOverlay: (_component: unknown, overlayOptions: unknown) => {
-			state.overlayOptions.push(overlayOptions);
-			return { hide: () => {} };
-		},
-	};
-	// A plain theme: fg() returns the text unchanged, so rows stay comparable.
-	const theme = {
-		fg: (_color: string, text: string) => text,
-		bg: (_color: string, text: string) => text,
-	};
+		(overlayOptions) => state.overlayOptions.push(overlayOptions),
+	);
 	const ctx = {
 		mode: "tui",
 		ui: {
@@ -113,10 +134,18 @@ export async function openOverlay(
 			notify: () => {},
 		},
 	};
+	// Stands in for the extension's list subscription: the test controls when it fires.
+	const listListeners = new Set<() => void>();
 	const component = (await openSubagentViewer(
 		ctx as never,
 		subagents,
 		initialIndex,
+		{
+			onListChange: (listener) => {
+				listListeners.add(listener);
+				return () => listListeners.delete(listener);
+			},
+		},
 	)) as unknown as TestComponent;
 	return {
 		component,
@@ -128,6 +157,12 @@ export async function openOverlay(
 		},
 		get overlayOptions() {
 			return state.overlayOptions;
+		},
+		listChanged: () => {
+			for (const listener of listListeners) listener();
+		},
+		get listWatchers() {
+			return listListeners.size;
 		},
 	};
 }

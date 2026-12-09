@@ -92,6 +92,12 @@ export default function subagentExtension(
 	// subagent-of-subagent recursion and no /subagents command in the child.
 	if (process.env.PI_SUBAGENT_CHILD) return;
 	const subagents: Subagent[] = [];
+	// The /subagents overlay watches the list itself: agents come and go while the modal is open,
+	// and without this the rows would stay frozen at whatever it saw the moment it opened.
+	const listListeners = new Set<() => void>();
+	const listChanged = () => {
+		for (const listener of listListeners) listener();
+	};
 
 	const running = () =>
 		subagents.filter((subagent) => subagent.status === "running").length;
@@ -218,27 +224,27 @@ export default function subagentExtension(
 		if (at >= 0) subagents.splice(at, 1);
 		unwatch(subagent);
 		await subagent.dispose();
+		listChanged();
 	};
 
 	const keep = (ctx: ExtensionContext, subagent: Subagent) => {
 		subagents.push(subagent);
 		watch(subagent);
 		const maxRetained = settings(ctx).maxRetained;
-		if (subagents.length <= maxRetained) {
-			status(ctx);
-			return;
-		}
-		const idle = subagents.findIndex(
-			(entry) => entry.status !== "running" && entry !== subagent,
-		);
-		if (idle >= 0) {
-			const [evicted] = subagents.splice(idle, 1);
-			if (evicted) {
-				unwatch(evicted);
-				void evicted.dispose();
+		if (subagents.length > maxRetained) {
+			const idle = subagents.findIndex(
+				(entry) => entry.status !== "running" && entry !== subagent,
+			);
+			if (idle >= 0) {
+				const [evicted] = subagents.splice(idle, 1);
+				if (evicted) {
+					unwatch(evicted);
+					void evicted.dispose();
+				}
 			}
 		}
 		status(ctx);
+		listChanged();
 	};
 
 	/** Find a subagent by id, falling back to an exact (case-insensitive) label. */
@@ -430,13 +436,22 @@ export default function subagentExtension(
 	// --- /subagents -----------------------------------------------------------
 
 	const openSubagentsViewer = async (ctx: ExtensionContext) => {
-		let index = 0;
+		// Open on the newest agent: that is the row the list leads with.
+		let index = Math.max(0, subagents.length - 1);
 		status(ctx);
 		while (true) {
 			const { action, index: ended } = await openSubagentViewer(
 				ctx,
 				subagents,
 				index,
+				{
+					// The rows follow the shared list live, so a subagent started while the modal is
+					// open shows up (and the selection stays on its own agent).
+					onListChange: (listener) => {
+						listListeners.add(listener);
+						return () => listListeners.delete(listener);
+					},
+				},
 			);
 			index = Math.min(ended, Math.max(0, subagents.length - 1));
 

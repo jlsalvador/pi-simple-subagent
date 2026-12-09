@@ -138,6 +138,50 @@ test("list overlay: the newest subagent leads, the selection follows its agent",
 	assert.deepEqual(overlay.result, { action: "close", index: 0 });
 });
 
+test("list overlay: opening on the newest agent selects the top row", async () => {
+	const agents = [
+		fakeSubagent({ id: "sa-1", status: "done" }),
+		fakeSubagent({ id: "sa-2", status: "running" }),
+	];
+	// The extension opens with the last appended agent (the newest), which leads the rows.
+	const overlay = await openOverlay(agents, agents.length - 1);
+	const body = bodyRows(renderRows(overlay.component, WIDTH));
+
+	assert.deepEqual(
+		body.map((row) => /sa-\d/.exec(row)?.[0]),
+		["sa-2", "sa-1"],
+	);
+	assert.ok(body[0]?.startsWith("› sa-2"), "the newest agent is selected");
+});
+
+test("list overlay: an agent started while it is open shows up without losing the selection", async () => {
+	const agents = [
+		fakeSubagent({ id: "sa-1", label: "first", status: "running" }),
+	];
+	const overlay = await openOverlay(agents, 0);
+	assert.equal(bodyRows(renderRows(overlay.component, WIDTH)).length, 1);
+
+	// The parent starts another subagent; the extension tells the overlay the list changed.
+	agents.push(fakeSubagent({ id: "sa-2", label: "second", status: "running" }));
+	overlay.listChanged();
+
+	const body = bodyRows(renderRows(overlay.component, WIDTH));
+	assert.deepEqual(
+		body.map((row) => /sa-\d/.exec(row)?.[0]),
+		["sa-2", "sa-1"],
+	);
+	// sa-1 was on the first row and is now on the second: the selection moves with it.
+	assert.ok(body[1]?.startsWith("› sa-1"), body.join("\n"));
+
+	// Dropping one keeps the overlay consistent too, and dispose releases the subscription.
+	agents.splice(1, 1);
+	overlay.listChanged();
+	assert.equal(bodyRows(renderRows(overlay.component, WIDTH)).length, 1);
+	assert.equal(overlay.listWatchers, 1);
+	overlay.component.dispose();
+	assert.equal(overlay.listWatchers, 0);
+});
+
 test("detail overlay: header, gap, transcript tail, gap and footer", async () => {
 	const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
 	const overlay = await openOverlay([
@@ -155,7 +199,8 @@ test("detail overlay: header, gap, transcript tail, gap and footer", async () =>
 	const display = [...lines, "still going"];
 
 	const header = content(rows[1] ?? "");
-	assert.ok(header.startsWith(" ◉ sa-9 · running · long run · "));
+	// Same shape as a list row: id, then the icon glued to the status, then the label.
+	assert.ok(header.startsWith(" sa-9 · ◉ running · long run · "));
 	assert.ok(header.endsWith(" · ↕12k · prov/model"));
 	assert.ok(isBlankRow(rows[2] ?? ""));
 
@@ -395,7 +440,8 @@ test("headless: the transcript is notified as plain text", async () => {
 	assert.deepEqual(result, { action: "close", index: 0 });
 	assert.equal(notices.length, 1);
 	const message = notices[0]?.message ?? "";
-	assert.ok(message.startsWith("sa-3 done · check docs · prov/model"));
+	// Same field order as the overlay: id, status, label, then the metrics.
+	assert.ok(message.startsWith("sa-3 · done · check docs · 5.0s · prov/model"));
 	assert.ok(message.includes("first line"));
 	assert.ok(message.includes("second line"));
 	assert.equal(notices[0]?.level, "info");
