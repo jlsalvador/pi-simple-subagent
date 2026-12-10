@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-10
 
 - A blank `model` parameter no longer bypasses the session model. A model that fills the optional
   string with `""` instead of omitting it shadowed the inherited model (`""` is not nullish, so the
