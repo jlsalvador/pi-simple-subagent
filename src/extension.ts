@@ -35,6 +35,24 @@ function escapeXml(value: string): string {
 		.replace(/>/g, "&gt;");
 }
 
+/**
+ * Resolve the model reference handed to the child.
+ *
+ * Blank counts as unset: a model that fills the optional `model` parameter with "" (or a stray
+ * empty `PI_SUBAGENT_MODEL`) must not shadow the session model, which would leave the child on
+ * its own default.
+ */
+function resolveModel(
+	explicit: string | undefined,
+	sessionModel: { provider: string; id: string } | undefined,
+): string | undefined {
+	const override = explicit?.trim() || process.env.PI_SUBAGENT_MODEL?.trim();
+	return (
+		override ||
+		(sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : undefined)
+	);
+}
+
 const parameters = Type.Object({
 	prompt: Type.String({
 		description:
@@ -309,10 +327,7 @@ export default function subagentExtension(
 					label: params.label,
 					cwd: params.cwd,
 					// Default: the model selected in this session (PI_SUBAGENT_MODEL overrides it for cost control).
-					model:
-						params.model ??
-						process.env.PI_SUBAGENT_MODEL ??
-						(ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+					model: resolveModel(params.model, ctx.model),
 					sessionDir: cfg.sessionDir,
 					notifyOnCompletion: params.notifyOnCompletion,
 					triggerOnCompletion: params.triggerOnCompletion,

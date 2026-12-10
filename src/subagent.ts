@@ -169,7 +169,8 @@ export class Subagent {
 	async start(): Promise<void> {
 		// A single `--model provider/model` reference. The child keeps its extensions
 		// (custom/built-in providers such as llama.cpp need them) — no `--no-extensions`.
-		const modelRef = this.options.model ?? process.env.PI_SUBAGENT_MODEL;
+		const modelRef =
+			this.options.model?.trim() || process.env.PI_SUBAGENT_MODEL?.trim();
 		const args: string[] = [
 			"--session-dir",
 			this.options.sessionDir ?? defaultSessionDir(),

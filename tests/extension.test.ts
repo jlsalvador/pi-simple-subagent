@@ -54,6 +54,8 @@ function boot(client?: FakeRpcClient) {
 	const messages: Array<{ message: unknown; options: unknown }> = [];
 	const statuses: Array<string | undefined> = [];
 	const usages: Array<Record<string, unknown>> = [];
+	/** Options the extension handed to createClient (spawn args live here). */
+	const spawns: Array<{ args?: string[] }> = [];
 	const pi = {
 		registerTool: (tool: RegisteredTool) => tools.push(tool),
 		registerCommand: (name: string, definition: RegisteredCommand) =>
@@ -67,7 +69,10 @@ function boot(client?: FakeRpcClient) {
 		appendUsage: (record: Record<string, unknown>) => usages.push(record),
 	};
 	const started = subagentExtension(pi as never, {
-		createClient: () => client ?? new FakeRpcClient(),
+		createClient: (options: { args?: string[] }) => {
+			spawns.push(options);
+			return client ?? new FakeRpcClient();
+		},
 	});
 	assert.equal(started, undefined);
 	const ctx = {
@@ -95,6 +100,7 @@ function boot(client?: FakeRpcClient) {
 		messages,
 		statuses,
 		usages,
+		spawns,
 		ctx,
 	};
 }
@@ -497,3 +503,46 @@ test("subagent_stop asks for an id when a label is ambiguous", async () => {
 	for (const id of ids) assert.match(text(result), new RegExp(id));
 	assert.match(text(result), /2 subagents are labelled "review"/);
 });
+
+test("a blank model parameter still inherits the session model", async () => {
+	const client = new FakeRpcClient();
+	const { tool, ctx, spawns } = boot(client);
+	// A model often fills the optional string with "" instead of omitting it; that must not
+	// shadow the session model and leave the child on its own default.
+	(ctx as { model?: { provider: string; id: string } }).model = {
+		provider: "opencode-go",
+		id: "gpt-6-luna",
+	};
+
+	await tool.execute(
+		"call-1",
+		{ prompt: "review", model: "" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.deepEqual(modelArg(spawns[0]?.args), "opencode-go/gpt-6-luna");
+
+	await tool.execute(
+		"call-2",
+		{ prompt: "review", model: "anthropic/x" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.deepEqual(modelArg(spawns[1]?.args), "anthropic/x");
+});
+
+test("no model parameter and no session model leaves the child's default alone", async () => {
+	const client = new FakeRpcClient();
+	const { tool, ctx, spawns } = boot(client);
+
+	await tool.execute("call-1", { prompt: "review" }, undefined, undefined, ctx);
+	assert.equal(modelArg(spawns[0]?.args), undefined);
+});
+
+/** The value of `--model` in a spawn argument list, if the extension passed one. */
+function modelArg(args: string[] | undefined): string | undefined {
+	const at = args?.indexOf("--model") ?? -1;
+	return at >= 0 ? args?.[at + 1] : undefined;
+}

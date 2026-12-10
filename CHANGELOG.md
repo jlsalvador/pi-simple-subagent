@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- A blank `model` parameter no longer bypasses the session model. A model that fills the optional
+  string with `""` instead of omitting it shadowed the inherited model (`""` is not nullish, so the
+  `??` chain stopped there), and the child was spawned without `--model`, quietly running on its own
+  default (the global `defaultModel`) while the parent session used something else. Blank now counts
+  as unset, and `resolveModel()` trims both the explicit value and `PI_SUBAGENT_MODEL` before falling
+  back to `ctx.model`; `Subagent#start()` trims as well.
+
 ## [0.3.0] - 2026-12-09
 
 - `/subagents` follows the session while it stays open: a subagent started after the modal was opened
