@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+- A subagent transcript or label can no longer desynchronise the overlay's frame. The box is text, not
+  a terminal emulator, so the child's output is sanitised as it is drawn: SGR (`ESC[...m`) and OSC 8
+  hyperlinks are kept, and every other escape — `ESC[6n` (which the real terminal answers, delivering
+  the cursor position into Pi's input stream), `ESC[2J`, `ESC[?25l`, `ESC[!p`, `ESC[1G`, `ESC7`/`ESC8`,
+  `ESC c`, `ESC(B`, `ESC]0;title`, DCS — becomes a visible control picture instead. A raw CR, BEL, NUL
+  and the C1 range are pictured too, and a tab expands to the three columns `visibleWidth` counts, so a
+  guest console log (QEMU serial, systemd) can be read without moving the cursor or the borders.
+- A stored transcript chunk that holds line breaks is split into rows before layout: `record()` keeps
+  whatever the child emitted, and with `w` (truncate) a newline inside a row used to break the frame.
+  Everything Pi draws from us goes through the same sanitiser: the overlay's transcript and labels,
+  the tool results (`label`, `error`, the failing lookup that lists every label), the notification
+  body and header, and the UI notices. The answer file is the exception: it is written raw, because
+  it is the reader's copy, not a terminal surface.
+
 ## [0.3.1] - 2026-12-10
 
 - A blank `model` parameter no longer bypasses the session model. A model that fills the optional

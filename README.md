@@ -78,6 +78,19 @@ when the retention limit (`maxRetained`, 20 by default) evicts it, or with `d` i
 extension keeps no state on disk. The only thing it writes is the final answer of each turn, as a
 `.md` next to that session file (see [Completion notifications](#completion-notifications)).
 
+### Untrusted output
+
+The transcript is text, not a terminal emulator: the child's output may hold control sequences (a
+guest console log from QEMU serial, systemd's colour codes) and they are sanitised as the overlay
+draws them. SGR colours and OSC 8 hyperlinks are kept — `pi-tui` measures both, so the box keeps its
+width — while every other escape becomes a visible control picture (`␛[6n`, `␛[2J`, `␛]0;title…`), as
+do a raw CR (`␍`), BEL (`␇`), NUL (`␀`) and the C1 range (`⟨U+009B⟩`). Tabs expand to the three
+columns the width calculation assumes, and a chunk that holds line breaks is split into one row per
+line before layout. Everything Pi draws from us goes through the same sanitiser — the overlay's
+transcript and labels, the tool results (label, error, and the failing lookup that lists every label),
+the notification body and header, and the UI notices — while the answer file stays raw, because it is
+the reader's copy rather than a terminal surface.
+
 Consumed from RPC:
 
 | Signal                                 | Use                                  |
