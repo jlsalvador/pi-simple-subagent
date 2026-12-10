@@ -14,6 +14,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { safeLines, sanitizeTerminalText } from "./sanitize.ts";
 import {
 	formatDuration,
 	oneLine,
@@ -228,7 +229,10 @@ export async function openSubagentViewer(
 				if (!s) return [];
 				const all = [...s.lines];
 				if (s.partial.trim()) all.push(s.partial);
-				return all.length ? all : ["(waiting for output…)"];
+				// One entry per stored chunk, but a chunk can hold several physical rows (and a row
+				// can hold a control sequence): flatten it so each entry is exactly one box row.
+				const rows = all.flatMap(safeLines);
+				return rows.length ? rows : ["(waiting for output…)"];
 			};
 
 			const scrollBy = (delta: number) => {
@@ -453,7 +457,7 @@ export async function openSubagentViewer(
 									STATUS_COLOR[agent.status],
 									`${STATUS_ICON[agent.status]} ${agent.status}`,
 								),
-								plain(agent.label),
+								plain(sanitizeTerminalText(agent.label)),
 							];
 							const duration =
 								agent.status === "running"
@@ -465,7 +469,8 @@ export async function openSubagentViewer(
 							if (badge) parts.push(theme.fg("dim", badge));
 							// The model is the longest, least useful field: leave it last so
 							// truncation eats it instead of the duration and token count.
-							if (agent.model) parts.push(theme.fg("dim", agent.model));
+							if (agent.model)
+								parts.push(theme.fg("dim", sanitizeTerminalText(agent.model)));
 							const line = truncateToWidth(
 								`${selected ? "›" : " "} ${parts.join(" · ")}`,
 								inner,
@@ -475,7 +480,7 @@ export async function openSubagentViewer(
 						if (notice)
 							body.push(
 								boxLine(
-									` ${truncateToWidth(theme.fg("warning", notice), inner)}`,
+									` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner)}`,
 									contentWidth,
 									theme,
 								),
@@ -562,7 +567,7 @@ export async function openSubagentViewer(
 					if (notice)
 						body.push(
 							boxLine(
-								` ${truncateToWidth(theme.fg("warning", notice), inner)}`,
+								` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner)}`,
 								contentWidth,
 								theme,
 							),
@@ -724,7 +729,7 @@ function headerLine(subagent: Subagent, theme: Theme): string {
 	const parts = [
 		theme.fg("dim", subagent.id),
 		theme.fg(color, `${STATUS_ICON[subagent.status]} ${subagent.status}`),
-		subagent.label,
+		sanitizeTerminalText(subagent.label),
 	];
 	const duration =
 		subagent.status === "running"
@@ -734,13 +739,18 @@ function headerLine(subagent: Subagent, theme: Theme): string {
 	const badge = tokenBadge(subagent.tokens);
 	if (badge) parts.push(theme.fg("dim", badge));
 	// Model last, like the list rows, so it is the field truncation drops.
-	if (subagent.model) parts.push(theme.fg("dim", subagent.model));
+	if (subagent.model)
+		parts.push(theme.fg("dim", sanitizeTerminalText(subagent.model)));
 	return parts.join(theme.fg("dim", " · "));
 }
 
 function plainTranscript(subagent: Subagent): string {
-	const lines = [headerPlain(subagent), "", ...subagent.lines];
-	if (subagent.partial.trim()) lines.push(subagent.partial);
+	const lines = [
+		headerPlain(subagent),
+		"",
+		...subagent.lines.flatMap(safeLines),
+	];
+	if (subagent.partial.trim()) lines.push(...safeLines(subagent.partial));
 	return lines.map((line) => oneLine(line, 160)).join("\n");
 }
 
@@ -754,5 +764,5 @@ function headerPlain(subagent: Subagent): string {
 	if (duration > 0) bits.push(formatDuration(duration));
 	if (subagent.model) bits.push(subagent.model);
 	if (subagent.sessionFile) bits.push(subagent.sessionFile);
-	return bits.join(" · ");
+	return sanitizeTerminalText(bits.join(" · "));
 }

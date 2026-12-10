@@ -446,3 +446,88 @@ test("headless: the transcript is notified as plain text", async () => {
 	assert.ok(message.includes("second line"));
 	assert.equal(notices[0]?.level, "info");
 });
+
+// Control characters are built from code points so this source stays readable.
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const CR = String.fromCharCode(13);
+
+test("detail overlay: a guest console log cannot break the frame", async () => {
+	// What a QEMU serial log carries: SGR colours, a cursor hide, a window title and a bare CR.
+	const lines = [
+		`${ESC}[0;1;39m[ OK ]${ESC}[0m Started Load Kernel Modules`,
+		`a${CR}b`,
+		`${ESC}]0;owned${BEL} hidden`,
+	];
+	const overlay = await openOverlay([fakeSubagent({ id: "sa-1", lines })]);
+	overlay.component.handleInput("\r");
+
+	const rendered = overlay.component.render(WIDTH);
+	for (const row of rendered) assert.equal(visibleWidth(row), WIDTH);
+	// The colours of the log are kept: they are styling, not a cursor command.
+	assert.equal(
+		content(plain(rendered[3] ?? "")),
+		" [ OK ] Started Load Kernel Modules",
+	);
+	// Everything else is a visible picture, never something the terminal acts on.
+	assert.deepEqual(
+		rendered.slice(3, 6).map((row) => content(plain(row))),
+		[" [ OK ] Started Load Kernel Modules", " a␍b", " ␛]0;owned␇ hidden"],
+	);
+});
+
+test("detail overlay: a stored chunk with line breaks is one row per line", async () => {
+	// `record()` keeps whatever the child emitted, so a chunk can hold several rows: the box draws
+	// one array entry per row, and a newline inside one would break the frame apart.
+	const overlay = await openOverlay([
+		fakeSubagent({
+			id: "sa-1",
+			lines: ["boot\nkernel", "one row"],
+			partial: "tail\nlast",
+		}),
+	]);
+	overlay.component.handleInput("\r");
+	assert.deepEqual(bodyRows(renderRows(overlay.component, WIDTH)), [
+		" boot",
+		" kernel",
+		" one row",
+		" tail",
+		" last",
+	]);
+
+	// The truncate view draws the same rows: the flattening is not a property of the wrap mode.
+	overlay.component.handleInput("w");
+	const truncated = overlay.component.render(WIDTH);
+	for (const row of truncated) assert.equal(visibleWidth(row), WIDTH);
+	assert.deepEqual(bodyRows(truncated.map(plain)), [
+		" boot",
+		" kernel",
+		" one row",
+		" tail",
+		" last",
+	]);
+});
+
+test("list overlay: a label cannot inject a control sequence", async () => {
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-1", label: `evil${ESC}[2J`, status: "done" }),
+	]);
+	const rows = renderRows(overlay.component, WIDTH);
+	for (const row of rows) assert.equal(visibleWidth(row), WIDTH);
+	const row = bodyRows(rows)[0] ?? "";
+	assert.ok(row.includes("evil␛[2J"), row);
+	assert.ok(!row.includes(`${ESC}[2J`), row);
+});
+
+test("headless: the notified transcript is sanitised too", async () => {
+	const agent = fakeSubagent({
+		id: "sa-1",
+		lines: [`${ESC}[2Jboot`, `10%${CR}50%`],
+	});
+	const { notices } = await openHeadless([agent]);
+	const message = notices[0]?.message ?? "";
+
+	assert.ok(message.includes("␛[2Jboot"), message);
+	assert.ok(message.includes("10%␍50%"), message);
+	assert.ok(!message.includes(ESC), message);
+});
