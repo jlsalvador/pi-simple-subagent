@@ -385,6 +385,56 @@ test("the notification renderer prints one compact line", () => {
 	assert.match(line, /\[subagent done\] review \(sa-1\) 1m5s · ↕116k/);
 });
 
+test("tool results and the notification body are sanitised where we compose them", async () => {
+	const ESC = String.fromCharCode(27);
+	const BEL = String.fromCharCode(7);
+	const client = new FakeRpcClient();
+	const { tool, stopTool, messages, ctx } = boot(client);
+
+	// The parent model fills the label, so a child label is not trusted either.
+	const started = await tool.execute(
+		"call-1",
+		{ prompt: "review", label: `evil${ESC}[2J` },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.ok(text(started).includes("evil␛[2J"), text(started));
+	assert.ok(!text(started).includes(`${ESC}[2J`));
+
+	// A lookup that fails lists every label: same surface, same treatment.
+	const missing = await stopTool.execute(
+		"call-2",
+		{ id: "nope" },
+		undefined,
+		undefined,
+		ctx,
+	);
+	assert.match(text(missing), /Known subagents: sa-\d+ \(evil␛\[2J, running\)/);
+
+	const answer = `${ESC}]0;owned${BEL}all done`;
+	client.assistantMessage(answer, 100);
+	client.settle();
+
+	const message = messages[0]?.message as {
+		content: string;
+		details: { label: string; result: string };
+	};
+	assert.ok(!message.content.includes(ESC), message.content);
+	assert.ok(
+		message.content.includes("<label>evil␛[2J</label>"),
+		message.content,
+	);
+	assert.equal(message.details.label, "evil␛[2J");
+	assert.equal(message.details.result, "␛]0;owned␇all done");
+	// The answer file keeps the raw text: it is the reader's copy, not a terminal surface.
+	const resultFile = /<result-file>(.+?)<\/result-file>/.exec(
+		message.content,
+	)?.[1];
+	assert.ok(resultFile);
+	assert.equal(readFileSync(resultFile as string, "utf8"), `${answer}\n`);
+});
+
 test("subagent_stop stops the running turn by id and keeps the agent", async () => {
 	const client = new FakeRpcClient();
 	const { tool, stopTool, messages, ctx } = boot(client);

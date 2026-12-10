@@ -15,6 +15,7 @@ import type {
 import { type KeyId, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type PiSubagentConfig, resolveSubagentConfig } from "./config.ts";
+import { sanitizeTerminalText } from "./sanitize.ts";
 import {
 	formatDuration,
 	oneLine,
@@ -34,6 +35,15 @@ function escapeXml(value: string): string {
 		.replace(/</g, "&lt;")
 		.replace(/>/g, "&gt;");
 }
+
+/**
+ * Child text (a label, an error) that we hand to Pi: tool results, the notification body and the UI
+ * notices are drawn by Pi, so they are terminal surfaces too and are sanitised where we compose
+ * them. The final answer is the exception: it is stored raw, for the `.md` file and the reader.
+ */
+const safeText = sanitizeTerminalText;
+/** The label as it appears in a tool result: the parent model also fills it, so it is not trusted. */
+const labelOf = (subagent: Subagent) => safeText(subagent.label);
 
 /**
  * Resolve the model reference handed to the child.
@@ -169,9 +179,11 @@ export default function subagentExtension(
 		const body = [
 			"<subagent-notification>",
 			`  <id>${subagent.id}</id>`,
-			`  <label>${escapeXml(subagent.label)}</label>`,
+			`  <label>${escapeXml(labelOf(subagent))}</label>`,
 			`  <status>${status}</status>`,
-			subagent.error ? `  <error>${escapeXml(subagent.error)}</error>` : "",
+			subagent.error
+				? `  <error>${escapeXml(safeText(subagent.error))}</error>`
+				: "",
 			`  <duration-seconds>${(subagent.durationMs / 1000).toFixed(1)}</duration-seconds>`,
 			subagent.tokens ? `  <tokens>${subagent.tokens}</tokens>` : "",
 			subagent.sessionFile
@@ -187,7 +199,7 @@ export default function subagentExtension(
 			resultFile
 				? ""
 				: `  <result>${escapeXml(
-						oneLine(subagent.result, 4_000) || "(no output)",
+						safeText(oneLine(subagent.result, 4_000)) || "(no output)",
 					)}</result>`,
 			`  <guidance>${escapeXml(guidance)}</guidance>`,
 			"</subagent-notification>",
@@ -206,7 +218,7 @@ export default function subagentExtension(
 			);
 		} catch (error) {
 			statusCtx?.ui.notify(
-				`Could not deliver the subagent notification: ${error instanceof Error ? error.message : String(error)}`,
+				`Could not deliver the subagent notification: ${safeText(error instanceof Error ? error.message : String(error))}`,
 				"error",
 			);
 		}
@@ -277,9 +289,11 @@ export default function subagentExtension(
 		if (byLabel.length === 1) return { subagent: byLabel[0] as Subagent };
 		if (byLabel.length > 1) {
 			return {
-				error: `${byLabel.length} subagents are labelled "${wanted}": ${byLabel
-					.map((entry) => `${entry.id} (${entry.status})`)
-					.join(", ")}. Retry with one of those ids.`,
+				error: safeText(
+					`${byLabel.length} subagents are labelled "${wanted}": ${byLabel
+						.map((entry) => `${entry.id} (${entry.status})`)
+						.join(", ")}. Retry with one of those ids.`,
+				),
 			};
 		}
 		const known = subagents.length
@@ -287,7 +301,9 @@ export default function subagentExtension(
 					.map((entry) => `${entry.id} (${entry.label}, ${entry.status})`)
 					.join(", ")
 			: "none";
-		return { error: `No subagent "${wanted}". Known subagents: ${known}.` };
+		return {
+			error: safeText(`No subagent "${wanted}". Known subagents: ${known}.`),
+		};
 	};
 
 	// --- tool -----------------------------------------------------------------
@@ -342,7 +358,10 @@ export default function subagentExtension(
 			status(ctx);
 			onUpdate?.({
 				content: [
-					{ type: "text", text: `${subagent.id} started: ${subagent.label}` },
+					{
+						type: "text",
+						text: `${subagent.id} started: ${labelOf(subagent)}`,
+					},
 				],
 				details: detailsOf(subagent),
 			});
@@ -358,7 +377,7 @@ export default function subagentExtension(
 					content: [
 						{
 							type: "text",
-							text: `Subagent ${subagent.id} failed: ${subagent.error}`,
+							text: `Subagent ${subagent.id} failed: ${safeText(subagent.error ?? "unknown error")}`,
 						},
 					],
 					details: detailsOf(subagent),
@@ -372,7 +391,7 @@ export default function subagentExtension(
 				content: [
 					{
 						type: "text",
-						text: `${subagent.id} started: ${subagent.label}. A notification will arrive when it finishes; do not poll it.`,
+						text: `${subagent.id} started: ${labelOf(subagent)}. A notification will arrive when it finishes; do not poll it.`,
 					},
 				],
 				details: detailsOf(subagent),
@@ -413,7 +432,7 @@ export default function subagentExtension(
 					content: [
 						{
 							type: "text",
-							text: `${subagent.id} (${subagent.label}) is not running (${subagent.status}); nothing to stop. Use signal: "kill" to release it.`,
+							text: `${subagent.id} (${labelOf(subagent)}) is not running (${subagent.status}); nothing to stop. Use signal: "kill" to release it.`,
 						},
 					],
 					details: detailsOf(subagent),
@@ -427,7 +446,7 @@ export default function subagentExtension(
 					content: [
 						{
 							type: "text",
-							text: `${subagent.id} (${subagent.label}) killed: the work in progress was interrupted, the process is gone, it stays listed and it frees a maxRunning slot.`,
+							text: `${subagent.id} (${labelOf(subagent)}) killed: the work in progress was interrupted, the process is gone, it stays listed and it frees a maxRunning slot.`,
 						},
 					],
 					details: detailsOf(subagent),
@@ -440,7 +459,7 @@ export default function subagentExtension(
 				content: [
 					{
 						type: "text",
-						text: `${subagent.id} (${subagent.label}) stopped: the turn ended and the process stays alive for inspection; a notification reports it as stopped. Use signal: "kill" to remove it.`,
+						text: `${subagent.id} (${labelOf(subagent)}) stopped: the turn ended and the process stays alive for inspection; a notification reports it as stopped. Use signal: "kill" to remove it.`,
 					},
 				],
 				details: detailsOf(subagent),
@@ -493,7 +512,7 @@ export default function subagentExtension(
 					await subagent.send(text);
 				} catch (error) {
 					ctx.ui.notify(
-						`Could not send: ${error instanceof Error ? error.message : String(error)}`,
+						`Could not send: ${safeText(error instanceof Error ? error.message : String(error))}`,
 						"error",
 					);
 				}
@@ -525,8 +544,8 @@ export default function subagentExtension(
 						: status === "error" || status === "killed"
 							? "error"
 							: "accent";
-			const label = details?.label ?? "subagent";
-			const id = details?.id ?? "subagent";
+			const label = sanitizeTerminalText(details?.label ?? "subagent");
+			const id = sanitizeTerminalText(details?.id ?? "subagent");
 			const meta = [
 				details?.durationMs ? formatDuration(details.durationMs) : "",
 				details?.tokens ? `↕${Math.round(details.tokens / 1000)}k` : "",
@@ -556,13 +575,15 @@ export default function subagentExtension(
 function detailsOf(subagent: Subagent) {
 	return {
 		id: subagent.id,
-		label: subagent.label,
+		label: labelOf(subagent),
 		status: subagent.status,
 		model: subagent.model || undefined,
 		tokens: subagent.tokens || undefined,
 		durationMs: subagent.durationMs || undefined,
 		sessionFile: subagent.sessionFile,
-		result: subagent.result ? oneLine(subagent.result, 2000) : undefined,
-		error: subagent.error,
+		result: subagent.result
+			? safeText(oneLine(subagent.result, 2000))
+			: undefined,
+		error: subagent.error ? safeText(subagent.error) : undefined,
 	};
 }
