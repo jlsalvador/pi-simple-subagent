@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	firstWords,
+	flatLine,
 	formatDuration,
 	formatTokens,
 	oneLine,
@@ -30,6 +31,12 @@ test("oneLine: collapses whitespace, trims and ellipsizes", () => {
 	assert.equal(oneLine("abcdef", 6), "abcdef");
 	assert.equal(oneLine("abcdef", 4), "abc…");
 	assert.equal(oneLine("xx", 1), "…");
+});
+
+test("flatLine: collapses whitespace without truncating", () => {
+	assert.equal(flatLine("  a\n\t b   c  "), "a b c");
+	const long = "x".repeat(600);
+	assert.equal(flatLine(long), long);
 });
 
 test("firstWords: takes the leading words and caps the length", () => {

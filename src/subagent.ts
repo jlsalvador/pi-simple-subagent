@@ -201,7 +201,7 @@ export class Subagent {
 			if (state.model) this.model = `${state.model.provider}/${state.model.id}`;
 		}
 
-		this.push(`❯ ${oneLine(this.prompt, 500)}`);
+		this.push(`❯ ${flatLine(this.prompt)}`);
 		const disposition = await client.prompt(this.prompt);
 		// An extension consumed the prompt: no run started, nothing to wait for.
 		if (disposition === "handled") this.settle("done");
@@ -229,7 +229,7 @@ export class Subagent {
 	async send(text: string): Promise<void> {
 		const client = this.client;
 		if (!client) throw new Error("subagent is not running");
-		this.push(`❯ ${oneLine(text, 500)}`);
+		this.push(`❯ ${flatLine(text)}`);
 		if (this.status === "running") {
 			try {
 				await client.steer(text);
@@ -265,7 +265,7 @@ export class Subagent {
 			this.result = before.result;
 			this.resultFile = before.resultFile;
 			this.push(
-				`✗ ${oneLine(error instanceof Error ? error.message : String(error), 200)}`,
+				`✗ ${flatLine(error instanceof Error ? error.message : String(error))}`,
 			);
 			throw error;
 		} finally {
@@ -347,7 +347,7 @@ export class Subagent {
 			case "tool_execution_start":
 				this.flush();
 				this.record(
-					`⏺ ${event.toolName} ${oneLine(previewArgs(event.args), 100)}`.trimEnd(),
+					`⏺ ${event.toolName} ${flatLine(previewArgs(event.args))}`.trimEnd(),
 				);
 				break;
 			case "tool_execution_end":
@@ -357,7 +357,7 @@ export class Subagent {
 				break;
 			case "auto_retry_start":
 				this.record(
-					`↻ retry ${event.attempt}/${event.maxAttempts}: ${oneLine(event.errorMessage, 120)}`,
+					`↻ retry ${event.attempt}/${event.maxAttempts}: ${flatLine(event.errorMessage)}`,
 				);
 				break;
 			case "compaction_start":
@@ -383,7 +383,7 @@ export class Subagent {
 		) {
 			return; // Fire-and-forget notifications/status updates.
 		}
-		const label = request.title ? `: ${oneLine(request.title, 60)}` : "";
+		const label = request.title ? `: ${flatLine(request.title)}` : "";
 		this.lines.push(
 			`⚠ subagent asked for UI (${request.method})${label} — cancelled`,
 		);
@@ -444,7 +444,7 @@ export class Subagent {
 		this.error = message;
 		const stderr = this.client?.getStderr().trim();
 		if (stderr)
-			this.record(`✗ ${oneLine(stderr.split("\n").slice(-3).join(" "), 200)}`);
+			this.record(`✗ ${flatLine(stderr.split("\n").slice(-3).join(" "))}`);
 		this.settle("error");
 	}
 
@@ -619,8 +619,13 @@ export function firstWords(text: string, count = 6): string {
 	return oneLine(words || text, 40);
 }
 
+/** Collapse whitespace and trim without cutting: transcript rows keep their full text. */
+export function flatLine(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
 export function oneLine(text: string, max: number): string {
-	const flat = text.replace(/\s+/g, " ").trim();
+	const flat = flatLine(text);
 	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 

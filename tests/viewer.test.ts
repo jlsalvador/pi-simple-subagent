@@ -97,6 +97,9 @@ test("list overlay: a long model name is truncated before the metrics", async ()
 	// The row is cut inside the model name, never before it.
 	assert.ok(row.includes("↕88k"));
 	assert.ok(!row.includes("would-eat-the-row"));
+	// Layout truncation uses the same single-glyph ellipsis as oneLine, never ASCII "...".
+	assert.ok(row.includes("…"));
+	assert.ok(!row.includes("..."));
 });
 
 test("list overlay: scrolling keeps the selection inside the visible window", async () => {
@@ -506,6 +509,31 @@ test("detail overlay: a stored chunk with line breaks is one row per line", asyn
 		" tail",
 		" last",
 	]);
+});
+
+test("detail overlay: wrap on shows the full entry; wrap off clips it to one row with …", async () => {
+	const entry = `⏺ tool ${"blablabla ".repeat(80).trim()}`;
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-1", lines: [entry] }),
+	]);
+	overlay.component.handleInput("\r");
+
+	// Wrap is on by default: the entry spans several rows and is never cut, so no ellipsis.
+	const wrapped = bodyRows(renderRows(overlay.component, WIDTH));
+	assert.ok(wrapped.length > 1, wrapped.join("\n"));
+	assert.ok(wrapped.every((row) => !row.endsWith("…")));
+	assert.equal(
+		wrapped.join(" ").replace(/\s+/g, " ").trim(),
+		entry.replace(/\s+/g, " ").trim(),
+	);
+
+	// Wrap off: the same entry is a single row clipped at the border with the unified ellipsis.
+	overlay.component.handleInput("w");
+	const clipped = bodyRows(renderRows(overlay.component, WIDTH)).filter(
+		Boolean,
+	);
+	assert.equal(clipped.length, 1);
+	assert.ok(clipped[0]?.endsWith("…"), clipped[0]);
 });
 
 test("list overlay: a label cannot inject a control sequence", async () => {

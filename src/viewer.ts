@@ -47,6 +47,9 @@ const STATUS_COLOR = {
 	error: "error",
 } as const;
 
+/** Single-glyph ellipsis used by every truncation, matching `oneLine` in subagent.ts. */
+const ELLIPSIS = "…";
+
 // Fullscreen frame margins: 1 line/column on each side, plus extra space at the
 // bottom so the terminal dock (input editor + footer) stays visible.
 const FULLSCREEN_MARGINS = { top: 1, left: 1, right: 1, bottom: 6 } as const;
@@ -427,6 +430,7 @@ export async function openSubagentViewer(
 												`${subagents.length} subagent${subagents.length === 1 ? "" : "s"} · ${running} running`,
 											),
 											inner,
+											ELLIPSIS,
 										),
 									contentWidth,
 									theme,
@@ -436,7 +440,7 @@ export async function openSubagentViewer(
 						if (empty)
 							body.push(
 								boxLine(
-									` ${truncateToWidth(theme.fg("dim", "No subagents in this session yet."), inner)}`,
+									` ${truncateToWidth(theme.fg("dim", "No subagents in this session yet."), inner, ELLIPSIS)}`,
 									contentWidth,
 									theme,
 								),
@@ -474,13 +478,14 @@ export async function openSubagentViewer(
 							const line = truncateToWidth(
 								`${selected ? "›" : " "} ${parts.join(" · ")}`,
 								inner,
+								ELLIPSIS,
 							);
 							body.push(boxLine(line, contentWidth, theme));
 						}
 						if (notice)
 							body.push(
 								boxLine(
-									` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner)}`,
+									` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner, ELLIPSIS)}`,
 									contentWidth,
 									theme,
 								),
@@ -560,21 +565,27 @@ export async function openSubagentViewer(
 					const body = display
 						.slice(pos.top, pos.top + pos.height)
 						.map((line) =>
-							boxLine(` ${truncateToWidth(line, inner)}`, contentWidth, theme),
+							// With wrap on, rows come from wrapTextWithAnsi and must fit as-is: never
+							// truncate there. Only the truncate mode clips to one row at the border.
+							boxLine(
+								` ${wrap ? line : truncateToWidth(line, inner, ELLIPSIS)}`,
+								contentWidth,
+								theme,
+							),
 						);
 					while (body.length < pos.height)
 						body.push(boxLine("", contentWidth, theme));
 					if (notice)
 						body.push(
 							boxLine(
-								` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner)}`,
+								` ${truncateToWidth(theme.fg("warning", sanitizeTerminalText(notice)), inner, ELLIPSIS)}`,
 								contentWidth,
 								theme,
 							),
 						);
 
 					const header = boxLine(
-						` ${truncateToWidth(headerLine(s, theme), inner)}`,
+						` ${truncateToWidth(headerLine(s, theme), inner, ELLIPSIS)}`,
 						contentWidth,
 						theme,
 					);

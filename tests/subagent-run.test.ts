@@ -22,6 +22,17 @@ test("tokens add up across assistant messages instead of keeping the high-water 
 
 	assert.equal(subagent.tokens, 3_500);
 });
+test("transcript entries keep their full text instead of a fixed-width cut", async () => {
+	const client = new FakeRpcClient();
+	const prompt = "p".repeat(600);
+	const subagent = new Subagent(
+		{ prompt, label: "long" },
+		{ createClient: () => client },
+	);
+	await subagent.start();
+	assert.equal(subagent.lines[0], `❯ ${prompt}`);
+});
+
 test("the answer is written beside the session file, and a follow-up overwrites it", async () => {
 	const { client, subagent } = await started();
 	const file = `${client.sessionFile?.replace(/\.jsonl$/, "")}.md`;
