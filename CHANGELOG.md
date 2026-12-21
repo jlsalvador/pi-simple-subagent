@@ -15,6 +15,9 @@
   the tool results (`label`, `error`, the failing lookup that lists every label), the notification
   body and header, and the UI notices. The answer file is the exception: it is written raw, because
   it is the reader's copy, not a terminal surface.
+- Transcript entries are no longer capped at record time: `flatLine()` collapses whitespace without
+  cutting, so `w` (wrap) shows the whole entry and only truncate mode clips the row at the border,
+  using the same single-glyph `…` ellipsis as `oneLine` instead of pi-tui's ASCII `...`.
 
 ## [0.3.1] - 2026-12-10
 
