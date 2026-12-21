@@ -34,11 +34,7 @@ export const MAX_TRANSCRIPT_LINES = 4_000;
 export const STOP_FALLBACK_MS = 5_000;
 
 export type SubagentStatus =
-	| "running"
-	| "done"
-	| "stopped"
-	| "killed"
-	| "error";
+	"running" | "done" | "stopped" | "killed" | "error";
 
 /** Extension UI request as emitted by Pi in RPC mode (not in JsonAgentSessionEvent). */
 interface UiRequest {
