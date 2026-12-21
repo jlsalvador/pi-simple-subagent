@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.2] - 2026-12-21
 
 - A subagent transcript or label can no longer desynchronise the overlay's frame. The box is text, not
   a terminal emulator, so the child's output is sanitised as it is drawn: SGR (`ESC[...m`) and OSC 8
