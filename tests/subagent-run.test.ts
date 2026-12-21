@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { after } from "node:test";
 import { Subagent } from "../src/subagent.ts";
-import { FakeRpcClient } from "./harness.ts";
+import { cleanupTempSessions, FakeRpcClient } from "./harness.ts";
+
+after(cleanupTempSessions);
 
 async function started(options: { stopFallbackMs?: number } = {}) {
 	const client = new FakeRpcClient();

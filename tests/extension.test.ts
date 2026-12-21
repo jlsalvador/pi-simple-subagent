@@ -6,6 +6,7 @@ import test, { after } from "node:test";
 import subagentExtension from "../src/extension.ts";
 import {
 	bodyRows,
+	cleanupTempSessions,
 	FakeRpcClient,
 	fakeTui,
 	renderRows,
@@ -14,6 +15,7 @@ import {
 
 const roots: string[] = [];
 after(() => {
+	cleanupTempSessions();
 	for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 

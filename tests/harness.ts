@@ -1,5 +1,5 @@
 /** Fake Pi TUI, theme and context, so the overlay renders headlessly in tests. */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -216,6 +216,20 @@ export async function openHeadless(
 	return { result, notices };
 }
 
+const tempSessions: string[] = [];
+
+function tempSessionFile(): string {
+	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-session-"));
+	tempSessions.push(dir);
+	return join(dir, "session.jsonl");
+}
+
+/** Remove every throwaway session directory a FakeRpcClient created. */
+export function cleanupTempSessions(): void {
+	for (const dir of tempSessions.splice(0))
+		rmSync(dir, { recursive: true, force: true });
+}
+
 /** A stand-in for RpcClient: records calls and lets a test drive the event stream. */
 export class FakeRpcClient implements SubagentClient {
 	promptResult: unknown = "started";
@@ -224,10 +238,7 @@ export class FakeRpcClient implements SubagentClient {
 	steerCalls: string[] = [];
 	abortCalls = 0;
 	/** Socket-free temp session, so the result file is written inside a throwaway directory. */
-	sessionFile: string | undefined = join(
-		mkdtempSync(join(tmpdir(), "pi-subagent-session-")),
-		"session.jsonl",
-	);
+	sessionFile: string | undefined = tempSessionFile();
 	exitHandler:
 		| ((code: number | null, signal: string | null) => void)
 		| undefined;
