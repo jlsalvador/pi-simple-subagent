@@ -163,3 +163,90 @@ test("the transcript keeps only the last lines", async () => {
 		"line 10",
 	]);
 });
+
+test("a prompt keeps its line breaks in the transcript instead of being flattened", async () => {
+	const client = new FakeRpcClient();
+	const prompt = "first line\nsecond line\n\n  indented";
+	const subagent = new Subagent({ prompt }, { createClient: () => client });
+	await subagent.start();
+
+	const [entry] = subagent.lines;
+	assert.equal(entry, "❯ first line\n  second line\n  \n    indented");
+	assert.equal(subagent.prompt, prompt);
+});
+
+test("a tool's outcome folds into its own ⏺ row, so parallel calls stay attributable", async () => {
+	const { client, subagent } = await started();
+	client.emit({
+		type: "tool_execution_start",
+		toolCallId: "a",
+		toolName: "bash",
+		args: { command: "grep one PLAN.md" },
+	});
+	client.emit({
+		type: "tool_execution_start",
+		toolCallId: "b",
+		toolName: "bash",
+		args: { command: "grep two PLAN.md" },
+	});
+	client.emit({
+		type: "tool_execution_end",
+		toolCallId: "b",
+		toolName: "bash",
+		result: "x",
+		isError: true,
+		durationMs: 1200,
+	});
+	client.emit({
+		type: "tool_execution_end",
+		toolCallId: "a",
+		toolName: "bash",
+		result: "y",
+		isError: false,
+		durationMs: 400,
+	});
+
+	const tools = subagent.lines.filter((line) => /^(⏺|✓|✗) bash/.test(line));
+	assert.equal(tools.length, 2);
+	assert.equal(tools[0], "✓ bash command=grep one PLAN.md (0.4s)");
+	assert.equal(tools[1], "✗ bash command=grep two PLAN.md (1.2s)");
+	// No separate bare outcome rows are left behind.
+	assert.equal(
+		subagent.lines.filter((line) => /^[✓✗] bash \(/.test(line)).length,
+		0,
+	);
+});
+
+test("an activity phase follows text streaming, tool runs and idle waiting", async () => {
+	const { client, subagent } = await started();
+	assert.equal(subagent.phase, "waiting");
+
+	client.emit({
+		type: "message_update",
+		assistantMessageEvent: { type: "text_delta", delta: "hola" },
+	});
+	assert.equal(subagent.phase, "streaming");
+
+	client.emit({
+		type: "message_end",
+		message: { role: "assistant", content: "hola" },
+	});
+	assert.equal(subagent.phase, "waiting");
+
+	client.emit({
+		type: "tool_execution_start",
+		toolCallId: "t",
+		toolName: "bash",
+		args: { command: "true" },
+	});
+	assert.equal(subagent.phase, "tool");
+
+	client.emit({
+		type: "tool_execution_end",
+		toolCallId: "t",
+		toolName: "bash",
+		result: "ok",
+		isError: false,
+	});
+	assert.equal(subagent.phase, "waiting");
+});

@@ -61,7 +61,7 @@ test("list overlay: counts in the header, gaps around the body, footer last", as
 	const body = bodyRows(rows);
 	assert.equal(body.length, 2);
 	// Newest first: sa-8 closes the list, while the selection keeps pointing at sa-7.
-	assert.ok(body[0]?.startsWith("  sa-8 · ◉ running · run tests"));
+	assert.ok(body[0]?.startsWith("  sa-8 · ◉ waiting · run tests"));
 	assert.ok(body[1]?.startsWith("› sa-7 · ● done · review parser · "));
 	assert.ok(body[1]?.endsWith(" · ↕12k · prov/model"));
 	// The footer is contextual and may wrap, so read it as a block up to the bottom border.
@@ -100,6 +100,39 @@ test("list overlay: a long model name is truncated before the metrics", async ()
 	// Layout truncation uses the same single-glyph ellipsis as oneLine, never ASCII "...".
 	assert.ok(row.includes("…"));
 	assert.ok(!row.includes("..."));
+});
+
+test("list overlay: a long label marquees instead of truncating, keeping the metrics visible", async () => {
+	const longLabel = "review the parser and every lexer edge case in detail";
+	const overlay = await openOverlay([
+		fakeSubagent({ id: "sa-1", label: longLabel, tokens: 12_345 }),
+	]);
+	const row = bodyRows(renderRows(overlay.component, WIDTH))[0] ?? "";
+	// Wide label: it slides through its slot instead of ending in a tail cut, and the
+	// duration, tokens and model that follow it stay on the row.
+	assert.ok(row.includes("…"));
+	assert.ok(row.includes("↕12k"));
+	assert.ok(!row.includes("→ "));
+	const window = row.slice(row.indexOf(" · ", row.indexOf(" · ") + 3) + 3);
+	const shown = window.slice(0, window.indexOf(" · "));
+	const body = shown.replace(/^…/, "").replace(/…$/, "");
+	assert.ok(longLabel.includes(body), `${body} is not a slice of the label`);
+});
+
+test("list overlay: running rows show the activity phase, streaming coloured green", async () => {
+	for (const phase of ["streaming", "tool", "waiting"] as const) {
+		const overlay = await openOverlay([
+			fakeSubagent({ id: "sa-1", status: "running", phase }),
+		]);
+		const body = bodyRows(renderRows(overlay.component, WIDTH))[0] ?? "";
+		assert.ok(body.includes(`◉ ${phase}`), body);
+		assert.ok(!body.includes("◉ running"));
+	}
+	const done = await openOverlay([
+		fakeSubagent({ id: "sa-2", status: "done" }),
+	]);
+	const body = bodyRows(renderRows(done.component, WIDTH))[0] ?? "";
+	assert.ok(body.includes("● done"));
 });
 
 test("list overlay: scrolling keeps the selection inside the visible window", async () => {
@@ -203,7 +236,7 @@ test("detail overlay: header, gap, transcript tail, gap and footer", async () =>
 
 	const header = content(rows[1] ?? "");
 	// Same shape as a list row: id, then the icon glued to the status, then the label.
-	assert.ok(header.startsWith(" sa-9 · ◉ running · long run · "));
+	assert.ok(header.startsWith(" sa-9 · ◉ waiting · long run · "));
 	assert.ok(header.endsWith(" · ↕12k · prov/model"));
 	assert.ok(isBlankRow(rows[2] ?? ""));
 

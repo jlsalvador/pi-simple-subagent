@@ -14,6 +14,10 @@ client), and everything the UI shows comes from that channel.
   status, model, tokens and session path. It opens on the newest agent, and the list runs newest
   first (the most recent turn is the top row) while the selection follows its agent, not the row. The
   rows are live: a subagent started or dropped while the modal is open shows up or disappears at once.
+  A running row shows what the child is doing right now, in colour: `◉ streaming` (green, text
+  arriving), `◉ tool` (a tool executing) or `◉ waiting` (idle, waiting for the LLM). Long labels
+  marquee through their slot so the duration, tokens and model stay visible, and the list redraws on
+  its own so durations tick without touching the selection.
   The footer follows the selection, like the sibling `pi-simple-background-tasks` overlay: `s` send /
   follow-up, `d` stop while the turn runs
   (hidden once the stop is requested) and `d` delete for `done`, `stopped` or `killed` entries, `D` kill
@@ -93,14 +97,14 @@ the reader's copy rather than a terminal surface.
 
 Consumed from RPC:
 
-| Signal                                 | Use                                  |
-| -------------------------------------- | ------------------------------------ |
-| `message_update` / `message_end`       | live transcript and final answer     |
-| `tool_execution_start/end`             | `⏺ tool args` / `✓`, `✗` lines       |
-| `auto_retry_start`, `compaction_start` | transcript notes                     |
-| `agent_settled`                        | turn end (`done` / `stopped` status) |
-| `get_state`                            | model and session file               |
-| `stop`, `steer`, `prompt`              | overlay `k` and `s` keys             |
+| Signal                                 | Use                                                    |
+| -------------------------------------- | ------------------------------------------------------ |
+| `message_update` / `message_end`       | live transcript and final answer                       |
+| `tool_execution_start/end`             | `⏺ tool args` row, folded in place to `✓`/`✗ … (0.4s)` |
+| `auto_retry_start`, `compaction_start` | transcript notes                                       |
+| `agent_settled`                        | turn end (`done` / `stopped` status)                   |
+| `get_state`                            | model and session file                                 |
+| `stop`, `steer`, `prompt`              | overlay `k` and `s` keys                               |
 
 ## Stopping a subagent
 
@@ -181,14 +185,16 @@ Optional, following the Pi extension-config pattern:
 {
 	"sessionDir": "~/agent/subagent-sessions",
 	"maxRetained": 20,
-	"maxRunning": 8,
-	"timeoutSeconds": 1800
+	"maxRunning": 8
 }
 ```
 
 Unknown keys and invalid values are hard errors. Environment variables override both files:
-`PI_SUBAGENT_SESSION_DIR`, `PI_SUBAGENT_MAX_RETAINED`, `PI_SUBAGENT_MAX_RUNNING`,
-`PI_SUBAGENT_TIMEOUT_SECONDS` (plus `PI_SUBAGENT_MODEL` and `PI_CLI_PATH` above).
+`PI_SUBAGENT_SESSION_DIR`, `PI_SUBAGENT_MAX_RETAINED`, `PI_SUBAGENT_MAX_RUNNING` (plus
+`PI_SUBAGENT_MODEL` and `PI_CLI_PATH` above). There is no per-turn watchdog in this extension: the
+child is a normal Pi process and its network reads time out (or not) according to Pi's own
+`httpIdleTimeoutMs` setting — Pi's default when unset, a number of milliseconds, or `disabled`,
+which turns the timeout off. A turn is never stopped just for taking long.
 
 ## Deliberate limits
 
@@ -199,8 +205,6 @@ Unknown keys and invalid values are hard errors. Environment variables override 
   **auto-cancelled** and noted in the transcript, because nobody can answer them from here.
 - `RpcClient` spawns the CLI with `node`; the CLI path is derived from the running Pi process
   (override: `PI_CLI_PATH`).
-- A turn is stopped after 30 minutes by default (`timeoutSeconds`) and noted in the transcript; the
-  process stays alive for inspection.
 - At most 8 subagents run at once (`maxRunning`); beyond that the tool refuses with an explicit
   error instead of queueing.
 - `scratch/` holds manual smoke tests that **make real model calls** (nothing runs them

@@ -351,7 +351,6 @@ export default function subagentExtension(
 				{
 					...deps,
 					onUsage: deps.onUsage ?? accountUsage,
-					turnTimeoutMs: cfg.timeoutSeconds * 1000,
 				},
 			);
 			keep(ctx, subagent);

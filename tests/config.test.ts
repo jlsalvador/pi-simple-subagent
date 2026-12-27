@@ -42,18 +42,16 @@ test("config: defaults when no file or env is present", () => {
 	assert.equal(config.sessionDir, join(agentDir, "subagent-sessions"));
 	assert.equal(config.maxRetained, 20);
 	assert.equal(config.maxRunning, 8);
-	assert.equal(config.timeoutSeconds, 1_800);
 });
 
 test("config: project keys override global ones", () => {
 	const { agentDir, cwd, globalFile, projectFile } = layout();
 	writeConfig(globalFile, { maxRunning: 3, sessionDir: "sessions" });
-	writeConfig(projectFile, { maxRunning: 5, timeoutSeconds: 60 });
+	writeConfig(projectFile, { maxRunning: 5 });
 
 	const config = resolveSubagentConfig(cwd, { agentDir, env: {} });
 
 	assert.equal(config.maxRunning, 5);
-	assert.equal(config.timeoutSeconds, 60);
 	// A relative sessionDir resolves against the file that declares it.
 	assert.equal(config.sessionDir, join(agentDir, "sessions"));
 });
@@ -67,14 +65,12 @@ test("config: environment variables win over the files", () => {
 		env: {
 			PI_SUBAGENT_MAX_RUNNING: "2",
 			PI_SUBAGENT_MAX_RETAINED: "7",
-			PI_SUBAGENT_TIMEOUT_SECONDS: "90",
 			PI_SUBAGENT_SESSION_DIR: "/tmp/elsewhere",
 		},
 	});
 
 	assert.equal(config.maxRunning, 2);
 	assert.equal(config.maxRetained, 7);
-	assert.equal(config.timeoutSeconds, 90);
 	assert.equal(config.sessionDir, "/tmp/elsewhere");
 });
 

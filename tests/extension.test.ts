@@ -309,7 +309,7 @@ test("/subagents: a subagent started while the modal is open joins the list", as
 	const body = bodyRows(renderRows(component as TestComponent, 72));
 	assert.equal(body.length, 1, body.join("\n"));
 	// The new agent is listed (and selected: it is the only row and the newest).
-	assert.match(body[0] ?? "", /sa-\d+ · ◉ running · review/);
+	assert.match(body[0] ?? "", /sa-\d+ · ◉ waiting · review/);
 	assert.ok((body[0] ?? "").includes("›"), body[0]);
 
 	(component as TestComponent).handleInput("q");

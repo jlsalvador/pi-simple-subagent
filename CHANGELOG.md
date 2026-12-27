@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+- The prompt keeps its line breaks in the transcript (`promptEntry()`): the first line carries `❯`,
+  the rest indent under it, instead of `flatLine()` collapsing the whole task into one row.
+- A tool's outcome folds into its own `⏺ tool args` row — the icon turns `✓`/`✗` and the duration is
+  appended in place — matched by `toolCallId`, so parallel calls to the same tool stay attributable
+  instead of trailing unattributed `✓ bash (0.0s)` rows. A result with no matching start row (already
+  evicted) still stands alone.
+- The list and detail header show what a running child is doing, in colour: `◉ streaming` (text
+  arriving), `◉ tool` (a tool executing) or `◉ waiting` (waiting for the LLM); `Subagent.phase` is
+  updated from the RPC events.
+- Long labels marquee through their slot in the list instead of ending in `…`, so the duration,
+  tokens and model after them stay visible. The overlay redraws itself on a 500 ms tick, so durations
+  (and the marquee) advance without moving the selection.
+- The per-turn 30-minute watchdog is gone, along with `timeoutSeconds`,
+  `PI_SUBAGENT_TIMEOUT_SECONDS` and `turnTimeoutMs`. The child is a normal Pi process, so its network
+  reads follow Pi's own `httpIdleTimeoutMs` (its default, a number of ms, or `disabled`); a turn is
+  never stopped for merely running long.
+
 ## [0.3.2] - 2026-12-21
 
 - A subagent transcript or label can no longer desynchronise the overlay's frame. The box is text, not

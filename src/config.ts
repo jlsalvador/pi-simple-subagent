@@ -9,11 +9,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import {
-	DEFAULT_TURN_TIMEOUT_MS,
-	MAX_RUNNING_SUBAGENTS,
-	MAX_SUBAGENTS,
-} from "./subagent.ts";
+import { MAX_RUNNING_SUBAGENTS, MAX_SUBAGENTS } from "./subagent.ts";
 
 /** Config file name this extension reads. */
 export const PI_SUBAGENT_CONFIG_FILE_NAME = "pi-subagent.json";
@@ -25,23 +21,15 @@ export interface PiSubagentConfig {
 	readonly maxRetained: number;
 	/** Admission cap for concurrent subagents. */
 	readonly maxRunning: number;
-	/** Per-turn watchdog: a turn still running after this is stopped. */
-	readonly timeoutSeconds: number;
 }
 
 interface ConfigFile {
 	readonly sessionDir?: string;
 	readonly maxRetained?: number;
 	readonly maxRunning?: number;
-	readonly timeoutSeconds?: number;
 }
 
-const CONFIG_KEYS = [
-	"sessionDir",
-	"maxRetained",
-	"maxRunning",
-	"timeoutSeconds",
-] as const;
+const CONFIG_KEYS = ["sessionDir", "maxRetained", "maxRunning"] as const;
 
 /** Default session directory: the PI agent directory plus `subagent-sessions`. */
 export function defaultSessionDir(agentDir: string = getAgentDir()): string {
@@ -79,13 +67,12 @@ function readConfigFile(file: string): ConfigFile | undefined {
 	);
 	if (unknown.length > 0)
 		configError(file, `contains unknown keys: ${unknown.join(", ")}`);
-	const { sessionDir, maxRetained, maxRunning, timeoutSeconds } = parsed;
+	const { sessionDir, maxRetained, maxRunning } = parsed;
 	if (sessionDir !== undefined && typeof sessionDir !== "string")
 		configError(file, "has a non-string sessionDir");
 	for (const [key, value] of Object.entries({
 		maxRetained,
 		maxRunning,
-		timeoutSeconds,
 	})) {
 		if (value === undefined) continue;
 		if (typeof value !== "number" || !Number.isInteger(value) || value < 1)
@@ -140,7 +127,6 @@ export function resolveSubagentConfig(
 		sessionDir?: string;
 		maxRetained?: number;
 		maxRunning?: number;
-		timeoutSeconds?: number;
 	} = {};
 	for (const { file, dir } of files) {
 		const parsed = readConfigFile(file);
@@ -151,8 +137,6 @@ export function resolveSubagentConfig(
 			fromFiles.maxRetained = parsed.maxRetained;
 		if (parsed.maxRunning !== undefined)
 			fromFiles.maxRunning = parsed.maxRunning;
-		if (parsed.timeoutSeconds !== undefined)
-			fromFiles.timeoutSeconds = parsed.timeoutSeconds;
 	}
 
 	const sessionDirEnv = env.PI_SUBAGENT_SESSION_DIR?.trim();
@@ -169,11 +153,6 @@ export function resolveSubagentConfig(
 			env,
 			"PI_SUBAGENT_MAX_RUNNING",
 			fromFiles.maxRunning ?? MAX_RUNNING_SUBAGENTS,
-		),
-		timeoutSeconds: positiveIntEnv(
-			env,
-			"PI_SUBAGENT_TIMEOUT_SECONDS",
-			fromFiles.timeoutSeconds ?? Math.round(DEFAULT_TURN_TIMEOUT_MS / 1000),
 		),
 	});
 }

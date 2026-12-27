@@ -22,8 +22,7 @@ import {
 	RpcClient,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-/** Default per-turn watchdog: a turn that runs longer is stopped. */
-export const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
+
 /** Keep at most this many subagents alive for inspection. */
 export const MAX_SUBAGENTS = 20;
 /** Default admission cap: how many subagents may run at once (config can raise it). */
@@ -35,6 +34,12 @@ export const STOP_FALLBACK_MS = 5_000;
 
 export type SubagentStatus =
 	"running" | "done" | "stopped" | "killed" | "error";
+
+/**
+ * What a running child is doing right now, for the list's activity column: streaming text,
+ * running a tool, or waiting for the LLM to answer.
+ */
+export type SubagentPhase = "streaming" | "tool" | "waiting";
 
 /** Extension UI request as emitted by Pi in RPC mode (not in JsonAgentSessionEvent). */
 interface UiRequest {
@@ -98,8 +103,6 @@ export interface SubagentDeps {
 	 * (`pi.appendUsage`): the parent's footer cost then includes what the subagent spent.
 	 */
 	onUsage?: (record: UsageRecord) => void;
-	/** Per-turn watchdog: stop a turn that runs longer than this (0 disables it). */
-	turnTimeoutMs?: number;
 }
 
 function defaultClient(options: {
@@ -140,7 +143,11 @@ export class Subagent {
 	/** Finished transcript lines plus the line currently streaming. */
 	readonly lines: string[] = [];
 	partial = "";
+	/** What a running child is doing right now, for the list's activity column. */
+	phase: SubagentPhase = "waiting";
 
+	/** Row index of every tool call still waiting for its `tool_execution_end`. */
+	private pendingTools = new Map<string, number>();
 	private client: SubagentClient | null = null;
 	private unsubscribe: () => void = () => {};
 	private readonly listeners = new Set<() => void>();
@@ -148,8 +155,6 @@ export class Subagent {
 	private turn = 0;
 	/** Set by dispose(), so the child's exit is expected and not reported as a failure. */
 	private stopping = false;
-	/** Per-turn watchdog: stops a turn that runs past `turnTimeoutMs`. */
-	private turnTimer: NodeJS.Timeout | undefined;
 
 	constructor(
 		private readonly options: SpawnOptions,
@@ -197,11 +202,10 @@ export class Subagent {
 			if (state.model) this.model = `${state.model.provider}/${state.model.id}`;
 		}
 
-		this.push(`❯ ${flatLine(this.prompt)}`);
+		this.push(promptEntry(this.prompt));
 		const disposition = await client.prompt(this.prompt);
 		// An extension consumed the prompt: no run started, nothing to wait for.
 		if (disposition === "handled") this.settle("done");
-		else this.armTurnTimeout();
 		this.changed();
 	}
 
@@ -225,7 +229,7 @@ export class Subagent {
 	async send(text: string): Promise<void> {
 		const client = this.client;
 		if (!client) throw new Error("subagent is not running");
-		this.push(`❯ ${flatLine(text)}`);
+		this.push(promptEntry(text));
 		if (this.status === "running") {
 			try {
 				await client.steer(text);
@@ -244,6 +248,7 @@ export class Subagent {
 		this.turn += 1;
 		this.status = "running";
 		this.stopPending = false;
+		this.phase = "waiting";
 		this.error = undefined;
 		// The turn owns its answer: a previous one must never pass for what it produced.
 		this.result = "";
@@ -252,7 +257,6 @@ export class Subagent {
 			const disposition = await client.prompt(text);
 			// An extension consumed the prompt: no turn started, nothing to wait for.
 			if (disposition === "handled") this.settle("done");
-			else this.armTurnTimeout();
 		} catch (error) {
 			// Do not leave a phantom running turn behind when the prompt was rejected.
 			this.status = before.status;
@@ -285,7 +289,6 @@ export class Subagent {
 
 	async dispose(): Promise<void> {
 		// An expected stop, so the exit listener stays quiet.
-		this.clearTurnTimeout();
 		this.stopping = true;
 		this.unsubscribe();
 		this.unsubscribe = () => {};
@@ -311,7 +314,10 @@ export class Subagent {
 				break;
 			case "message_update": {
 				const update = event.assistantMessageEvent;
-				if (update.type === "text_delta") this.partial += update.delta;
+				if (update.type === "text_delta") {
+					this.partial += update.delta;
+					this.phase = "streaming";
+				}
 				break;
 			}
 			case "message_end":
@@ -337,20 +343,38 @@ export class Subagent {
 							note: `${this.id} ${this.label}`,
 						});
 					}
+					this.phase = "waiting";
 					this.flush();
 				}
 				break;
-			case "tool_execution_start":
+			case "tool_execution_start": {
 				this.flush();
-				this.record(
-					`⏺ ${event.toolName} ${flatLine(previewArgs(event.args))}`.trimEnd(),
-				);
+				this.phase = "tool";
+				const call =
+					`⏺ ${event.toolName} ${flatLine(previewArgs(event.args))}`.trimEnd();
+				this.record(call);
+				// The end event folds its outcome into this very row, so parallel calls stay
+				// attributable: remember where the call line sits.
+				this.pendingTools.set(event.toolCallId, this.lines.length - 1);
 				break;
-			case "tool_execution_end":
-				this.record(
-					`${event.isError ? "✗" : "✓"} ${event.toolName}${event.durationMs ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : ""}`,
-				);
+			}
+			case "tool_execution_end": {
+				this.phase = "waiting";
+				const icon = event.isError ? "✗" : "✓";
+				const took = event.durationMs
+					? ` (${(event.durationMs / 1000).toFixed(1)}s)`
+					: "";
+				const at = this.pendingTools.get(event.toolCallId);
+				const row = at === undefined ? undefined : this.lines[at];
+				if (at !== undefined && row?.startsWith("⏺")) {
+					this.lines[at] = `${icon}${row.slice(1)}${took}`;
+					this.pendingTools.delete(event.toolCallId);
+				} else {
+					// No start row to fold into (evicted, or an end without start): stand alone.
+					this.record(`${icon} ${event.toolName}${took}`);
+				}
 				break;
+			}
 			case "auto_retry_start":
 				this.record(
 					`↻ retry ${event.attempt}/${event.maxAttempts}: ${flatLine(event.errorMessage)}`,
@@ -401,7 +425,6 @@ export class Subagent {
 	}
 	private settle(status: Exclude<SubagentStatus, "running">): void {
 		if (this.status !== "running") return;
-		this.clearTurnTimeout();
 		this.flush();
 		this.writeResult();
 		this.status = status;
@@ -454,7 +477,15 @@ export class Subagent {
 		this.lines.push(line);
 		const max = this.deps.maxTranscriptLines ?? MAX_TRANSCRIPT_LINES;
 		const overflow = this.lines.length - max;
-		if (overflow > 0) this.lines.splice(0, overflow);
+		if (overflow > 0) {
+			this.lines.splice(0, overflow);
+			// Row indices shift left: keep pending tool calls pointed at their own rows.
+			for (const [callId, at] of this.pendingTools) {
+				const shifted = at - overflow;
+				if (shifted < 0) this.pendingTools.delete(callId);
+				else this.pendingTools.set(callId, shifted);
+			}
+		}
 	}
 
 	/** The child died while a turn was running: fail now instead of waiting for a timeout. */
@@ -462,25 +493,6 @@ export class Subagent {
 		if (this.stopping || this.status !== "running") return;
 		const reason = `child exited (code=${code ?? "?"}${signal ? `, signal=${signal}` : ""})`;
 		this.fail(new Error(reason));
-	}
-
-	/** Arm the per-turn watchdog; a turn that overruns is stopped and noted. */
-	private armTurnTimeout(): void {
-		this.clearTurnTimeout();
-		const ms = this.deps.turnTimeoutMs;
-		if (!ms || ms <= 0) return;
-		this.turnTimer = setTimeout(() => {
-			this.turnTimer = undefined;
-			if (this.status !== "running") return;
-			this.push(`(timed out after ${formatDuration(ms)})`);
-			void this.stop();
-		}, ms);
-		this.turnTimer.unref?.();
-	}
-
-	private clearTurnTimeout(): void {
-		if (this.turnTimer) clearTimeout(this.turnTimer);
-		this.turnTimer = undefined;
 	}
 
 	private flush(): void {
@@ -613,6 +625,19 @@ function previewArgs(args: unknown): string {
 export function firstWords(text: string, count = 6): string {
 	const words = text.trim().split(/\s+/).slice(0, count).join(" ");
 	return oneLine(words || text, 40);
+}
+
+/**
+ * The prompt as it enters the transcript: line breaks stay, so a multi-line task reads as it was
+ * written. The first line carries the ❯ marker, the rest indent under it.
+ */
+export function promptEntry(text: string): string {
+	return text
+		.replace(/\r\n?/g, "\n")
+		.trimEnd()
+		.split("\n")
+		.map((line, index) => (index === 0 ? `❯ ${line}` : `  ${line}`))
+		.join("\n");
 }
 
 /** Collapse whitespace and trim without cutting: transcript rows keep their full text. */

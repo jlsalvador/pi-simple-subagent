@@ -44,6 +44,10 @@ export interface FakeSubagentOptions {
 	partial?: string;
 	onStop?: () => void;
 	onKill?: () => void;
+	/** Defaults to `waiting`, the phase a fresh turn starts in. */
+	phase?: "streaming" | "tool" | "waiting";
+	/** Overrides the 5s-ago start time, so a test can pin the marquee tick. */
+	ageMs?: number;
 }
 
 /** An object satisfying the parts of `Subagent` the viewer reads. */
@@ -55,7 +59,8 @@ export function fakeSubagent(options: FakeSubagentOptions): Subagent {
 		status,
 		model: options.model ?? "",
 		tokens: options.tokens ?? 0,
-		startedAt: Date.now() - 5_000,
+		startedAt: Date.now() - (options.ageMs ?? 5_000),
+		phase: options.phase ?? "waiting",
 		durationMs: status === "running" ? 0 : 5_000,
 		lines: [...(options.lines ?? [])],
 		partial: options.partial ?? "",

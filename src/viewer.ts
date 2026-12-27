@@ -47,6 +47,13 @@ const STATUS_COLOR = {
 	error: "error",
 } as const;
 
+/** Colour of the activity chip a running agent shows while the list is open. */
+const PHASE_COLOR = {
+	streaming: "success",
+	tool: "accent",
+	waiting: "dim",
+} as const;
+
 /** Single-glyph ellipsis used by every truncation, matching `oneLine` in subagent.ts. */
 const ELLIPSIS = "…";
 
@@ -59,6 +66,12 @@ const FULLSCREEN_MIN_CONTENT_HEIGHT = 34;
 
 // List rows shown in normal mode; fullscreen fills whatever fits.
 const LIST_VISIBLE_ROWS = 14;
+// The list redraws on its own so durations tick and long labels marquee, even without a key
+// press; the marquee advances one character per tick.
+const VIEWER_TICK_MS = 500;
+const MARQUEE_STEP_MS = 500;
+/** Separator between the fields of a list row and the detail header. */
+const SEP = " · ";
 const STATUS_ICON = {
 	running: "◉",
 	done: "●",
@@ -206,6 +219,13 @@ export async function openSubagentViewer(
 				}
 			};
 			watchAll();
+			// Durations and marquee offsets derive from the clock, so the frame redraws on
+			// its own: without this the list only refreshed when a key moved the selection.
+			const tickTimer = setInterval(() => {
+				invalidate();
+				tui.requestRender();
+			}, VIEWER_TICK_MS);
+			tickTimer.unref?.();
 
 			// Undefined only while the list is empty, which keeps the overlay on the list view.
 			const current = (): Subagent | undefined =>
@@ -455,28 +475,45 @@ export async function openSubagentViewer(
 							const selected = i === index;
 							const plain = (text: string) =>
 								selected ? text : theme.fg("dim", text);
-							const parts: string[] = [
-								plain(agent.id),
-								theme.fg(
-									STATUS_COLOR[agent.status],
-									`${STATUS_ICON[agent.status]} ${agent.status}`,
-								),
-								plain(sanitizeTerminalText(agent.label)),
-							];
+							const prefix = [plain(agent.id), stateChip(agent, theme)].join(
+								SEP,
+							);
 							const duration =
 								agent.status === "running"
 									? Date.now() - agent.startedAt
 									: agent.durationMs;
+							const suffixParts: string[] = [];
 							if (duration > 0)
-								parts.push(theme.fg("dim", formatDuration(duration)));
+								suffixParts.push(theme.fg("dim", formatDuration(duration)));
 							const badge = tokenBadge(agent.tokens);
-							if (badge) parts.push(theme.fg("dim", badge));
+							if (badge) suffixParts.push(theme.fg("dim", badge));
 							// The model is the longest, least useful field: leave it last so
 							// truncation eats it instead of the duration and token count.
 							if (agent.model)
-								parts.push(theme.fg("dim", sanitizeTerminalText(agent.model)));
+								suffixParts.push(
+									theme.fg("dim", sanitizeTerminalText(agent.model)),
+								);
+							const suffix = suffixParts.join(SEP);
+							// The label is the one field that scrolls: a title wider than its
+							// slot marquee's through it instead of ending in an ellipsis, so
+							// the metrics after it survive.
+							const label = sanitizeTerminalText(agent.label);
+							const fixed =
+								visibleWidth(`${selected ? "›" : " "} ${prefix}${SEP}`) +
+								(suffix ? visibleWidth(SEP + suffix) : 0);
+							const slot = inner - fixed;
+							const shown =
+								visibleWidth(label) > slot
+									? marqueeLabel(
+											label,
+											slot,
+											Math.floor(
+												(Date.now() - agent.startedAt) / MARQUEE_STEP_MS,
+											),
+										)
+									: label;
 							const line = truncateToWidth(
-								`${selected ? "›" : " "} ${parts.join(" · ")}`,
+								`${selected ? "›" : " "} ${prefix}${SEP}${shown}${suffix ? SEP + suffix : ""}`,
 								inner,
 								ELLIPSIS,
 							);
@@ -683,6 +720,7 @@ export async function openSubagentViewer(
 				},
 				invalidate,
 				dispose: () => {
+					clearInterval(tickTimer);
 					if (renderTimer) clearTimeout(renderTimer);
 					renderTimer = undefined;
 					stopWatchingList?.();
@@ -734,12 +772,66 @@ function tokenBadge(tokens: number): string {
 	if (tokens <= 0) return "";
 	return `↕${tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens)}`;
 }
+/**
+ * The chip a row leads with: settled agents show their status, a running one shows what the
+ * child is doing right now — streaming text, running a tool, or waiting for the LLM.
+ */
+function stateChip(agent: Subagent, theme: Theme): string {
+	if (agent.status === "running")
+		return theme.fg(
+			PHASE_COLOR[agent.phase],
+			`${STATUS_ICON.running} ${agent.phase}`,
+		);
+	return theme.fg(
+		STATUS_COLOR[agent.status],
+		`${STATUS_ICON[agent.status]} ${agent.status}`,
+	);
+}
 
+/**
+ * A label wider than its slot slides through it instead of ending in "…": `step` advances
+ * with the viewer's tick, so the row reads like a marquee.
+ */
+function marqueeLabel(text: string, slot: number, step: number): string {
+	if (slot < 2) return ELLIPSIS;
+	const chars = [...text];
+	const width = visibleWidth(text);
+	if (width <= slot) return text;
+	const span = width - slot + 1;
+	const at = ((step % span) + span) % span;
+	const left = at > 0 ? ELLIPSIS : "";
+	// Columns available to the window itself, after the leading ellipsis when there is one.
+	const room = slot - visibleWidth(left);
+	// Walk columns, not code points, so a wide glyph never pushes the window past its slot.
+	const picked: string[] = [];
+	let used = 0;
+	// `at` is a column offset; map it to the first glyph that starts at or past it.
+	let start = 0;
+	for (let skipped = 0; start < chars.length && skipped < at; start++)
+		skipped += visibleWidth(chars[start] as string);
+	let end = start;
+	for (let i = start; i < chars.length; i++) {
+		const ch = chars[i] as string;
+		const w = visibleWidth(ch);
+		if (used + w > room) break;
+		picked.push(ch);
+		used += w;
+		end = i + 1;
+	}
+	const more = end < chars.length;
+	// A trailing ellipsis only fits when a column is left for it; if not, the window gives
+	// one column back instead of pushing the row, and the metrics after it, over the edge.
+	if (more && used + 1 > room) {
+		const last = picked.pop();
+		used -= last ? visibleWidth(last) : 0;
+	}
+	const right = more ? ELLIPSIS : "";
+	return `${left}${picked.join("")}${right}`;
+}
 function headerLine(subagent: Subagent, theme: Theme): string {
-	const color = STATUS_COLOR[subagent.status];
 	const parts = [
 		theme.fg("dim", subagent.id),
-		theme.fg(color, `${STATUS_ICON[subagent.status]} ${subagent.status}`),
+		stateChip(subagent, theme),
 		sanitizeTerminalText(subagent.label),
 	];
 	const duration =
